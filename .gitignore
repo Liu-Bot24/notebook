@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.dev-data/
+data/
+.claude/
+CLAUDE.local.md
+AGENTS.md
+DEVELOPMENT_LOG.md

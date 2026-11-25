@@ -1,0 +1,1187 @@
+'use strict';
+(() => {
+  // ------------------------------------------------------------ helpers
+  const $ = (sel, el = document) => el.querySelector(sel);
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'text') el.textContent = v;
+        else if (k === 'value') el.value = v;
+        else if (k === 'dataset') Object.assign(el.dataset, v);
+        else if (k === 'style') Object.assign(el.style, v);
+        else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+        else el.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const c of kids.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.append(c.nodeType ? c : String(c));
+    }
+    return el;
+  }
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('nb.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('nb.' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
+  };
+  const pad2 = (n) => String(n).padStart(2, '0');
+  function fmtTime(ts) {
+    const d = new Date(ts * 1000), n = new Date();
+    const hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (d.toDateString() === n.toDateString()) return hm;
+    const y = new Date(n); y.setDate(n.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return '昨天 ' + hm;
+    if (d.getFullYear() === n.getFullYear()) return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+    return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+  }
+  function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+  class ApiErr extends Error { constructor(status, msg, data) { super(msg); this.status = status; this.data = data; } }
+  async function api(method, path, body) {
+    const opt = { method, headers: {}, credentials: 'same-origin' };
+    if (method !== 'GET') opt.headers['X-Notebook'] = '1';
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    let res;
+    try { res = await fetch(path, opt); } catch (e) { throw new ApiErr(0, '网络连接失败'); }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* not json */ }
+    if (res.status === 401 && path !== '/api/login') { showLogin(); throw new ApiErr(401, '请先登录'); }
+    if (!res.ok) throw new ApiErr(res.status, (data && data.error) || ('请求失败（' + res.status + '）'), data);
+    return data;
+  }
+
+  function toast(msg, err) {
+    const el = h('div', { class: 'toast' + (err ? ' err' : ''), text: msg });
+    $('#toast-root').append(el);
+    setTimeout(() => el.remove(), err ? 4500 : 2200);
+  }
+
+  let closeMenu = null;
+  function menu(anchor, items) {
+    if (closeMenu) closeMenu();
+    const m = h('div', { class: 'menu' });
+    for (const it of items) {
+      if (it === '-') { m.append(h('hr')); continue; }
+      m.append(h('button', { class: it.danger ? 'danger' : '', text: it.label, onclick: () => { close(); it.action(); } }));
+    }
+    document.body.append(m);
+    const r = anchor.getBoundingClientRect();
+    const w = m.offsetWidth, ht = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+    m.style.top = (r.bottom + 4 + ht > window.innerHeight ? Math.max(8, r.top - ht - 4) : r.bottom + 4) + 'px';
+    const off = (e) => { if (!m.contains(e.target)) close(); };
+    function close() { m.remove(); document.removeEventListener('pointerdown', off, true); closeMenu = null; }
+    setTimeout(() => document.addEventListener('pointerdown', off, true));
+    closeMenu = close;
+  }
+
+  function modal(title, body, foot, opts = {}) {
+    const ov = h('div', { class: 'overlay' });
+    const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); if (opts.onClose) opts.onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const box = h('div', { class: 'modal' + (opts.wide ? ' wide' : '') },
+      h('div', { class: 'modal-head' }, h('h3', { text: title }), ...(opts.headExtra || []), h('button', { class: 'icon-btn', text: '✕', title: '关闭', onclick: close })),
+      h('div', { class: 'modal-body' + (opts.flush ? ' flush' : '') }, body),
+      foot ? h('div', { class: 'modal-foot' }, foot) : null);
+    ov.append(box);
+    ov.addEventListener('pointerdown', (e) => { if (e.target === ov) ov.dataset.down = '1'; });
+    ov.addEventListener('click', (e) => { if (e.target === ov && ov.dataset.down) close(); delete ov.dataset.down; });
+    document.addEventListener('keydown', onKey);
+    $('#modal-root').append(ov);
+    return { close, box };
+  }
+  function confirmBox(title, text, okLabel, danger) {
+    return new Promise((resolve) => {
+      let done = false;
+      const m = modal(title, h('div', { class: 'hint', text }), [
+        h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+        h('button', { class: danger ? 'btn btn-danger' : 'btn-primary btn', text: okLabel || '确定', onclick: () => { done = true; m.close(); } }),
+      ], { onClose: () => resolve(done) });
+    });
+  }
+  function promptBox(title, initial, okLabel) {
+    return new Promise((resolve) => {
+      let value = null;
+      const input = h('input', { type: 'text', value: initial || '', maxlength: '80' });
+      const ok = () => { if (input.value.trim()) { value = input.value.trim(); m.close(); } };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+      const m = modal(title, input, [
+        h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+        h('button', { class: 'btn btn-primary', text: okLabel || '确定', onclick: ok }),
+      ], { onClose: () => resolve(value) });
+      setTimeout(() => { input.focus(); input.select(); });
+    });
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {
+      const ta = h('textarea', { value: text, style: { position: 'fixed', opacity: '0' } });
+      document.body.append(ta); ta.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove(); return ok;
+    }
+  }
+  function lightbox(src) {
+    const lb = h('div', { class: 'lightbox', onclick: () => lb.remove() }, h('img', { src, alt: '图片' }));
+    document.body.append(lb);
+  }
+
+  // ------------------------------------------------------------ rich text (plain text + inline images)
+  const TOKEN_RE = /!\[[^\]\n]*\]\(nbimg:([A-Za-z0-9/._-]+)\)/g;
+  const tokenFor = (key) => '![图片](nbimg:' + key + ')';
+  function makeImg(key) {
+    const img = h('img', { alt: '图片', draggable: 'false', loading: 'lazy' });
+    if (key) { img.dataset.key = key; img.src = '/img/' + key; }
+    img.addEventListener('error', () => { img.alt = '图片加载失败（点按重试）'; img.classList.add('broken'); });
+    img.addEventListener('load', () => img.classList.remove('broken'));
+    return img;
+  }
+  function renderText(el, text) {
+    el.textContent = '';
+    const frag = document.createDocumentFragment();
+    let last = 0, m;
+    TOKEN_RE.lastIndex = 0;
+    while ((m = TOKEN_RE.exec(text))) {
+      if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(makeImg(m[1]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    if (text.endsWith('\n')) frag.append(h('br', { 'data-sentinel': '1' }));
+    el.append(frag);
+  }
+  function nodeLen(n) {
+    if (n.nodeType === 3) return n.data.length;
+    if (n.nodeName === 'IMG') return n.dataset.key ? tokenFor(n.dataset.key).length : 0;
+    if (n.nodeName === 'BR') return n.dataset && n.dataset.sentinel ? 0 : 1;
+    let s = 0; for (const c of n.childNodes) s += nodeLen(c); return s;
+  }
+  function serialize(root, whole) {
+    let out = '';
+    const walk = (node, isRoot) => {
+      const kids = node.childNodes;
+      for (let i = 0; i < kids.length; i++) {
+        const ch = kids[i];
+        if (ch.nodeType === 3) { out += ch.data; continue; }
+        if (ch.nodeType !== 1) continue;
+        if (ch.nodeName === 'BR') {
+          const trailing = isRoot && i === kids.length - 1;
+          if (ch.dataset.sentinel && trailing) continue;
+          if (trailing && (out === '' || out.endsWith('\n'))) continue;
+          out += '\n';
+        } else if (ch.nodeName === 'IMG') {
+          if (ch.dataset.key) out += tokenFor(ch.dataset.key);
+        } else if (ch.nodeName === 'DIV' || ch.nodeName === 'P') {
+          if (out && !out.endsWith('\n')) out += '\n';
+          walk(ch, false);
+          if (!out.endsWith('\n')) out += '\n';
+        } else walk(ch, false);
+      }
+    };
+    walk(root, true);
+    // In pre-wrap a single trailing "\n" draws nothing, so the browser keeps one extra placeholder "\n"
+    // after a final line break. Drop that placeholder so the text matches what is visible.
+    const lastNode = root.lastChild;
+    if (whole && lastNode && lastNode.nodeType === 3 && lastNode.data.endsWith('\n') && out.endsWith('\n')) out = out.slice(0, -1);
+    return out;
+  }
+
+  class Rich {
+    constructor(el, opts = {}) {
+      this.el = el;
+      this.opts = opts;
+      el.classList.add('rich');
+      if (opts.placeholder) el.dataset.placeholder = opts.placeholder;
+      el.addEventListener('click', (e) => {
+        if (e.target.nodeName === 'IMG' && e.target.classList.contains('broken') && e.target.dataset.key) {
+          e.target.src = '/img/' + e.target.dataset.key + '?r=' + Date.now(); return;
+        }
+        if (e.target.nodeName === 'IMG' && e.target.src && (opts.readOnly || e.detail >= 2)) lightbox(e.target.src);
+      });
+      if (opts.readOnly) return;
+      el.contentEditable = 'plaintext-only';
+      if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true';
+      el.spellcheck = false;
+      el.addEventListener('input', () => this.changed());
+      el.addEventListener('paste', (e) => this.onPaste(e));
+      el.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+      el.addEventListener('drop', (e) => this.onDrop(e));
+    }
+    changed() {
+      if (this.el.childNodes.length === 1 && this.el.firstChild.nodeName === 'BR') this.el.textContent = '';
+      if (this.opts.onChange) this.opts.onChange();
+    }
+    setText(text) { renderText(this.el, text || ''); }
+    getText() { return serialize(this.el, true); }
+    pending() { return this.el.querySelector('img.uploading') != null; }
+    caret() {
+      const sel = window.getSelection();
+      if (!sel.rangeCount || !this.el.contains(sel.focusNode)) return null;
+      const r = document.createRange();
+      r.setStart(this.el, 0);
+      r.setEnd(sel.focusNode, sel.focusOffset);
+      const div = document.createElement('div');
+      div.append(r.cloneContents());
+      return serialize(div).length;
+    }
+    setCaret(offset) {
+      if (offset == null) return;
+      let remain = offset;
+      const walker = (node) => {
+        for (const ch of node.childNodes) {
+          const len = nodeLen(ch);
+          if (ch.nodeType === 3 && remain <= len) return [ch, remain];
+          if (ch.nodeType === 1 && ch.childNodes.length && remain <= len) return walker(ch);
+          if (remain < len || (remain === len && ch.nodeType === 1)) {
+            const idx = [...node.childNodes].indexOf(ch);
+            return [node, remain < len ? idx : idx + 1];
+          }
+          remain -= len;
+        }
+        return [node, node.childNodes.length];
+      };
+      try {
+        const [n, o] = walker(this.el);
+        const sel = window.getSelection();
+        const r = document.createRange();
+        r.setStart(n, o); r.collapse(true);
+        sel.removeAllRanges(); sel.addRange(r);
+      } catch (e) { /* ignore */ }
+    }
+    insertText(text) {
+      this.el.focus();
+      if (!document.execCommand('insertText', false, text)) {
+        const sel = window.getSelection();
+        if (!sel.rangeCount) { this.el.append(text); this.changed(); return; }
+        const r = sel.getRangeAt(0);
+        r.deleteContents();
+        const node = document.createTextNode(text);
+        r.insertNode(node);
+        r.setStartAfter(node); r.collapse(true);
+        sel.removeAllRanges(); sel.addRange(r);
+        this.changed();
+      }
+    }
+    onPaste(e) {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const files = [...(dt.files || [])].filter((f) => f.type.startsWith('image/'));
+      if (!files.length) {
+        for (const it of dt.items || []) if (it.kind === 'file' && it.type.startsWith('image/')) { const f = it.getAsFile(); if (f) files.push(f); }
+      }
+      e.preventDefault();
+      if (files.length) { files.forEach((f) => this.insertImage(f)); return; }
+      const text = dt.getData('text/plain');
+      if (text) this.insertText(text.replace(/\r\n?/g, '\n'));
+    }
+    onDrop(e) {
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])].filter((f) => f.type.startsWith('image/'));
+      if (!files.length) return;
+      e.preventDefault();
+      if (document.caretRangeFromPoint) {
+        const r = document.caretRangeFromPoint(e.clientX, e.clientY);
+        if (r && this.el.contains(r.startContainer)) { const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }
+      }
+      files.forEach((f) => this.insertImage(f));
+    }
+    textBefore(range) {
+      const r = document.createRange();
+      r.setStart(this.el, 0); r.setEnd(range.startContainer, range.startOffset);
+      const d = document.createElement('div'); d.append(r.cloneContents()); return serialize(d);
+    }
+    textAfter(range) {
+      const r = document.createRange();
+      r.setStart(range.endContainer, range.endOffset); r.setEnd(this.el, this.el.childNodes.length);
+      const d = document.createElement('div'); d.append(r.cloneContents()); return serialize(d);
+    }
+    async insertImage(file) {
+      if (!App.imagesEnabled) { toast('图片存储未配置', true); return; }
+      const img = makeImg(null);
+      img.classList.add('uploading');
+      img.src = URL.createObjectURL(file);
+      this.el.querySelectorAll('br[data-sentinel]').forEach((b) => b.remove());
+      const sel = window.getSelection();
+      let range;
+      if (sel.rangeCount && this.el.contains(sel.getRangeAt(0).startContainer)) range = sel.getRangeAt(0);
+      else { range = document.createRange(); range.selectNodeContents(this.el); range.collapse(false); }
+      range.deleteContents();
+      const before = this.textBefore(range), after = this.textAfter(range);
+      const frag = document.createDocumentFragment();
+      if (before && !before.endsWith('\n')) frag.append(document.createTextNode('\n'));
+      frag.append(img);
+      const tail = document.createTextNode('\n');
+      if (!after.startsWith('\n')) frag.append(tail);
+      range.insertNode(frag);
+      const lastNode = this.el.lastChild;
+      if (lastNode && lastNode.nodeType === 3 && lastNode.data.endsWith('\n')) this.el.append(h('br', { 'data-sentinel': '1' }));
+      const r2 = document.createRange();
+      if (tail.parentNode) r2.setStart(tail, 1);
+      else if (img.nextSibling && img.nextSibling.nodeType === 3) r2.setStart(img.nextSibling, 1);
+      else r2.setStartAfter(img);
+      r2.collapse(true); sel.removeAllRanges(); sel.addRange(r2);
+      try {
+        const key = await uploadImage(file);
+        img.dataset.key = key;
+        img.classList.remove('uploading');
+      } catch (err) {
+        img.remove();
+        toast('图片上传失败：' + err.message, true);
+      }
+      this.changed();
+    }
+  }
+
+  async function uploadImage(file) {
+    if (file.size > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB');
+    const t = await api('POST', '/api/images/upload-token', { mime: file.type, size: file.size });
+    const fd = new FormData();
+    fd.append('token', t.token);
+    fd.append('key', t.key);
+    fd.append('file', file, 'image');
+    let res;
+    try { res = await fetch(t.upload_url, { method: 'POST', body: fd }); } catch (e) { throw new Error('无法连接七牛上传服务'); }
+    if (!res.ok) {
+      let msg = ''; try { msg = (await res.json()).error; } catch (e) { /* ignore */ }
+      throw new Error(msg || ('HTTP ' + res.status));
+    }
+    return t.key;
+  }
+  function pickImages(rich) {
+    const input = h('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
+    input.addEventListener('change', () => { [...input.files].forEach((f) => rich.insertImage(f)); input.remove(); });
+    document.body.append(input);
+    input.click();
+  }
+
+  // ------------------------------------------------------------ doc controller (load / autosave / sync)
+  class DocCtl {
+    constructor({ rich, title, status, conflict, onMeta }) {
+      Object.assign(this, { rich, titleEl: title, statusEl: status, conflictEl: conflict, onMeta });
+      this.id = null; this.rev = 0; this.dirty = false; this.saving = false; this.seq = 0; this.again = false; this.conflictDoc = null;
+      this.rich.opts.onChange = () => this.markDirty();
+      if (this.titleEl) this.titleEl.addEventListener('input', () => this.markDirty());
+    }
+    status(text, warn) { if (this.statusEl) { this.statusEl.textContent = text; this.statusEl.classList.toggle('warn', !!warn); } }
+    apply(doc, keepCaret) {
+      const caret = keepCaret ? this.rich.caret() : null;
+      this.id = doc.id; this.rev = doc.rev;
+      if (this.titleEl && this.titleEl.value !== doc.title) this.titleEl.value = doc.title;
+      this.rich.setText(doc.content);
+      if (caret != null) this.rich.setCaret(caret);
+      this.dirty = false;
+      this.savedStatus(doc);
+    }
+    savedStatus(doc) {
+      const who = doc.editor_is_agent ? ' · ' + doc.editor_name + ' 编辑' : '';
+      this.status((doc.updated_at ? '已保存 ' + fmtTime(doc.updated_at) : '') + who);
+    }
+    async open(id) {
+      this.hideConflict();
+      this.id = id;
+      const doc = await api('GET', '/api/docs/' + encodeURIComponent(id));
+      if (this.id !== id) return null;
+      this.apply(doc);
+      return doc;
+    }
+    markDirty() {
+      if (!this.id) return;
+      this.dirty = true; this.seq++;
+      this.status('编辑中…');
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.save(), 700);
+    }
+    body() {
+      const b = { content: this.rich.getText(), base_rev: this.rev };
+      if (this.titleEl) b.title = this.titleEl.value;
+      return b;
+    }
+    async save() {
+      clearTimeout(this.timer);
+      if (!this.dirty || !this.id || this.conflictDoc) return;
+      if (this.saving) { this.again = true; return; }
+      if (this.rich.pending()) { this.status('图片上传中…'); this.timer = setTimeout(() => this.save(), 800); return; }
+      this.saving = true;
+      const seq = this.seq, id = this.id;
+      try {
+        const r = await api('PUT', '/api/docs/' + encodeURIComponent(id), this.body());
+        if (this.id !== id) return;
+        this.rev = r.rev;
+        if (seq === this.seq) { this.dirty = false; this.savedStatus(r); }
+        if (this.onMeta) this.onMeta(r, this.body());
+      } catch (e) {
+        if (this.id !== id) return;
+        if (e.status === 409 && e.data && e.data.doc) this.showConflict(e.data.doc);
+        else if (e.status !== 401) { this.status('保存失败：' + e.message + '，稍后自动重试', true); this.timer = setTimeout(() => this.save(), 5000); }
+      } finally {
+        this.saving = false;
+        if (this.again) { this.again = false; this.save(); }
+      }
+    }
+    async flush() { clearTimeout(this.timer); if (this.dirty) await this.save(); }
+    flushBeacon() {
+      if (!this.dirty || !this.id || this.conflictDoc || this.rich.pending()) return;
+      try {
+        fetch('/api/docs/' + encodeURIComponent(this.id), {
+          method: 'PUT', keepalive: true, credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Notebook': '1' }, body: JSON.stringify(this.body()),
+        });
+      } catch (e) { /* ignore */ }
+    }
+    showConflict(doc) {
+      this.conflictDoc = doc;
+      this.status('有冲突，未保存', true);
+      const el = this.conflictEl;
+      el.hidden = false;
+      el.textContent = '';
+      el.append(
+        h('span', { text: (doc.editor_is_agent ? '「' + doc.editor_name + '」' : '你在另一个窗口或设备上') + '在 ' + fmtTime(doc.updated_at) + ' 修改了这份内容，这里的改动还没保存。' }),
+        h('button', { class: 'btn', text: '载入对方的版本', onclick: () => { this.hideConflict(); this.apply(doc); } }),
+        h('button', { class: 'btn btn-primary', text: '保留我的并覆盖', onclick: () => { this.rev = doc.rev; this.hideConflict(); this.dirty = true; this.save(); } }));
+    }
+    hideConflict() { this.conflictDoc = null; if (this.conflictEl) { this.conflictEl.hidden = true; this.conflictEl.textContent = ''; } }
+    async poll() {
+      if (!this.id || this.dirty || this.saving || this.conflictDoc) return;
+      const id = this.id;
+      try {
+        const m = await api('GET', '/api/docs/' + encodeURIComponent(id) + '?meta=1');
+        if (m.rev === this.rev || this.id !== id || this.dirty) return;
+        const doc = await api('GET', '/api/docs/' + encodeURIComponent(id));
+        if (this.id !== id || this.dirty || this.saving) return;
+        this.apply(doc, true);
+        if (doc.editor_is_agent) toast('已载入 ' + doc.editor_name + ' 的修改');
+        if (this.onMeta) this.onMeta(doc, doc);
+      } catch (e) { /* offline; try later */ }
+    }
+  }
+
+  // ------------------------------------------------------------ app state
+  const App = {
+    imagesEnabled: true,
+    view: store.get('view', 'pad'),
+    folder: store.get('folder', 'all'),
+    noteId: store.get('noteId', null),
+    pane: 'list',
+    tree: null,
+    trash: null,
+    select: false,
+    picked: new Set(),
+    search: '',
+    results: null,
+    ctl: null,
+    dragNote: null,
+    dragFolder: null,
+  };
+
+  function showLogin() {
+    if ($('.login')) return;
+    App.ctl = null;
+    const app = $('#app');
+    app.textContent = '';
+    const user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' });
+    const pass = h('input', { type: 'password', autocomplete: 'current-password' });
+    const err = h('div', { class: 'err' });
+    const btn = h('button', { class: 'btn btn-primary', type: 'submit', text: '登录' });
+    const form = h('form', { class: '', onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = ''; btn.disabled = true;
+      try { await api('POST', '/api/login', { username: user.value.trim(), password: pass.value }); start(); }
+      catch (e2) { err.textContent = e2.message; btn.disabled = false; }
+    } },
+    h('h1', { text: '快捷记事本' }), h('p', { text: '登录后半年内免登录，除非主动退出。' }),
+    h('label', { text: '账号' }), user, h('label', { text: '密码' }), pass, btn, err);
+    app.append(h('div', { class: 'login' }, form));
+    setTimeout(() => user.focus());
+  }
+
+  async function start() {
+    try {
+      const me = await api('GET', '/api/me');
+      App.imagesEnabled = !!me.images;
+    } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
+    renderShell();
+  }
+
+  // ------------------------------------------------------------ shell
+  function renderShell() {
+    const app = $('#app');
+    app.textContent = '';
+    const tabs = h('div', { class: 'tabs' },
+      h('button', { class: App.view === 'pad' ? 'on' : '', text: '速记', onclick: () => switchView('pad') }),
+      h('button', { class: App.view === 'notes' ? 'on' : '', text: '笔记', onclick: () => switchView('notes') }));
+    const moreBtn = h('button', { class: 'icon-btn', text: '⋯', title: '更多' });
+    moreBtn.addEventListener('click', () => menu(moreBtn, [
+      { label: 'Agent 连接管理', action: openConnections },
+      { label: '查看 Agent 接口说明', action: () => window.open('/api/agent/guide', '_blank', 'noopener') },
+      '-',
+      { label: '退出登录', danger: true, action: logout },
+    ]));
+    const top = h('div', { class: 'topbar' },
+      h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), h('span', { text: '快捷记事本' })),
+      tabs, h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', text: 'Agent', title: 'Agent 连接', onclick: openConnections }),
+      moreBtn);
+    const main = h('div', { class: 'main', id: 'main' });
+    app.append(h('div', { class: 'shell' }, top, main));
+    if (App.view === 'notes') renderNotes(); else renderPad();
+  }
+
+  async function switchView(v) {
+    if (App.ctl) await App.ctl.flush();
+    App.view = v; store.set('view', v);
+    renderShell();
+  }
+
+  async function logout() {
+    if (App.ctl) await App.ctl.flush();
+    try { await api('POST', '/api/logout'); } catch (e) { /* ignore */ }
+    showLogin();
+  }
+
+  // ------------------------------------------------------------ pad
+  function renderPad() {
+    const main = $('#main');
+    main.textContent = '';
+    const status = h('div', { class: 'status', text: '载入中…' });
+    const conflict = h('div', { class: 'conflict', hidden: true });
+    const richEl = h('div');
+    const rich = new Rich(richEl, { placeholder: '随手记下任何东西，自动保存。可以直接粘贴图片。' });
+    const ctl = new DocCtl({ rich, status, conflict });
+    App.ctl = ctl;
+    const bar = h('div', { class: 'editor-bar' }, status, h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', text: '图片', title: '插入图片', onclick: () => pickImages(rich) }),
+      h('button', { class: 'icon-btn', text: '历史', title: '历史备份', onclick: () => openHistory(ctl) }),
+      h('button', { class: 'icon-btn on', text: '分享给 Agent', onclick: () => openShare(['pad']) }));
+    main.append(h('div', { class: 'editor-wrap pad-view' }, bar,
+      h('div', { class: 'editor-scroll' }, h('div', { class: 'editor-inner' }, conflict, richEl))));
+    ctl.open('pad').then(() => { if (window.innerWidth > 820) richEl.focus(); }).catch((e) => status.textContent = '载入失败：' + e.message);
+  }
+
+  // ------------------------------------------------------------ notes
+  function notesInView() {
+    if (!App.tree) return [];
+    if (App.folder === 'all') return App.tree.notes;
+    return App.tree.notes.filter((n) => n.folder_id === App.folder);
+  }
+  function folderById(id) { return App.tree && App.tree.folders.find((f) => f.id === id); }
+  function childrenOf(pid) {
+    return App.tree.folders.filter((f) => (f.parent_id || null) === (pid || null)).sort((a, b) => a.position - b.position);
+  }
+  function descendants(id) {
+    const out = [id];
+    for (let i = 0; i < out.length; i++) for (const f of App.tree.folders) if (f.parent_id === out[i] && !out.includes(f.id)) out.push(f.id);
+    return out;
+  }
+  function folderName(id) {
+    if (id === 'all') return '全部笔记';
+    if (id === 'trash') return '最近删除';
+    const f = folderById(id); return f ? f.name : '全部笔记';
+  }
+
+  function setPane(p, push) {
+    App.pane = p;
+    const layout = $('.notes-layout');
+    if (layout) layout.dataset.pane = p;
+    if (push && window.innerWidth <= 820) history.pushState({ pane: p }, '');
+  }
+  window.addEventListener('popstate', (e) => {
+    if (App.view !== 'notes') return;
+    const p = (e.state && e.state.pane) || (App.pane === 'editor' ? 'list' : 'folders');
+    if (App.pane === 'editor' && App.ctl) App.ctl.flush();
+    setPane(p, false);
+  });
+
+  async function loadTree() {
+    App.tree = await api('GET', '/api/tree');
+    if (App.folder !== 'all' && App.folder !== 'trash' && !folderById(App.folder)) App.folder = 'all';
+  }
+
+  function renderNotes() {
+    const main = $('#main');
+    main.textContent = '';
+    const layout = h('div', { class: 'notes-layout', 'data-pane': App.pane },
+      h('section', { class: 'pane folders-pane', id: 'folders-pane' }),
+      h('section', { class: 'pane list-pane', id: 'list-pane' }),
+      h('section', { class: 'pane editor-pane', id: 'editor-pane' }));
+    main.append(layout);
+    App.ctl = null;
+    loadTree().then(() => {
+      renderFolders(); renderList();
+      if (App.folder === 'trash') { App.noteId = null; loadTrash(); }
+      if (App.noteId && App.tree.notes.some((n) => n.id === App.noteId)) openNote(App.noteId, false);
+      else { App.noteId = null; renderEditorPane(); }
+      if (window.innerWidth <= 820 && App.pane === 'editor' && !App.noteId) setPane('list');
+    }).catch((e) => toast('载入失败：' + e.message, true));
+  }
+
+  function renderFolders() {
+    const pane = $('#folders-pane');
+    if (!pane || !App.tree) return;
+    pane.textContent = '';
+    const tree = h('ul', { class: 'folder-tree' });
+    const counts = {};
+    for (const n of App.tree.notes) if (n.folder_id) counts[n.folder_id] = (counts[n.folder_id] || 0) + 1;
+    tree.append(folderRow({ id: 'all', name: '全部笔记' }, 0, App.tree.notes.length, '▤'));
+    const walk = (pid, depth) => {
+      for (const f of childrenOf(pid)) { tree.append(folderRow(f, depth, counts[f.id] || 0, '▸')); walk(f.id, depth + 1); }
+    };
+    walk(null, 0);
+    tree.append(h('li', { class: 'folder-sep' }));
+    tree.append(folderRow({ id: 'trash', name: '最近删除' }, 0, App.tree.trash_count, '🗑'));
+    pane.append(
+      h('div', { class: 'pane-head' }, h('h2', { text: '文件夹' }),
+        h('button', { class: 'icon-btn', text: '＋', title: '新建文件夹', onclick: () => newFolder(null) })),
+      h('div', { class: 'pane-body' }, tree,
+        h('div', { class: 'new-folder' }, h('button', { class: 'btn', text: '＋ 新建文件夹', onclick: () => newFolder(null) }))));
+  }
+
+  function folderRow(f, depth, count, ico) {
+    const special = f.id === 'all' || f.id === 'trash';
+    const row = h('li', { class: 'folder-row' + (App.folder === f.id ? ' on' : ''), dataset: { id: f.id } },
+      h('span', { class: 'ico', text: ico }), h('span', { class: 'name', text: f.name }),
+      h('span', { class: 'count', text: count ? String(count) : '' }));
+    row.style.paddingLeft = (8 + depth * 16) + 'px';
+    if (!special) {
+      const more = h('button', { class: 'more', text: '⋯', title: '文件夹操作' });
+      more.addEventListener('click', (e) => { e.stopPropagation(); folderMenu(more, f); });
+      row.append(more);
+      row.draggable = true;
+      row.addEventListener('dragstart', (e) => {
+        App.dragFolder = f.id;
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', f.name); } catch (e2) { /* ignore */ }
+      });
+      row.addEventListener('dragend', () => { App.dragFolder = null; clearDropMarks(); });
+    }
+    row.addEventListener('click', () => selectFolder(f.id));
+    if (f.id !== 'trash') {
+      row.addEventListener('dragover', (e) => {
+        const zone = dropZone(e, row, f);
+        if (!zone) return;
+        e.preventDefault();
+        clearDropMarks();
+        row.classList.add('drop-' + zone);
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-into', 'drop-before', 'drop-after'));
+      row.addEventListener('drop', (e) => {
+        const zone = dropZone(e, row, f);
+        clearDropMarks();
+        if (!zone) return;
+        e.preventDefault();
+        if (App.dragNote) moveNotes([App.dragNote], f.id === 'all' ? null : f.id);
+        else if (App.dragFolder) dropFolder(App.dragFolder, f, zone);
+      });
+    }
+    return row;
+  }
+  function clearDropMarks() { document.querySelectorAll('.drop-into,.drop-before,.drop-after').forEach((el) => el.classList.remove('drop-into', 'drop-before', 'drop-after')); }
+  function dropZone(e, row, f) {
+    if (App.dragNote) return 'into';
+    if (!App.dragFolder) return null;
+    if (f.id === 'all') return 'into';
+    if (descendants(App.dragFolder).includes(f.id)) return null;
+    const r = row.getBoundingClientRect();
+    const y = (e.clientY - r.top) / r.height;
+    return y < 0.28 ? 'before' : y > 0.72 ? 'after' : 'into';
+  }
+  async function dropFolder(dragId, target, zone) {
+    try {
+      if (target.id === 'all') await api('PATCH', '/api/folders/' + dragId, { parent_id: null });
+      else if (zone === 'into') await api('PATCH', '/api/folders/' + dragId, { parent_id: target.id });
+      else {
+        const parent = target.parent_id || null;
+        const ids = childrenOf(parent).map((x) => x.id).filter((x) => x !== dragId);
+        const idx = ids.indexOf(target.id) + (zone === 'after' ? 1 : 0);
+        ids.splice(idx, 0, dragId);
+        await api('POST', '/api/folders/reorder', { parent_id: parent, ids });
+      }
+      await refreshTree();
+    } catch (e) { toast(e.message, true); }
+  }
+  function folderMenu(anchor, f) {
+    menu(anchor, [
+      { label: '新建子文件夹', action: () => newFolder(f.id) },
+      { label: '重命名', action: async () => {
+        const name = await promptBox('重命名文件夹', f.name, '保存');
+        if (!name) return;
+        try { await api('PATCH', '/api/folders/' + f.id, { name }); await refreshTree(); } catch (e) { toast(e.message, true); }
+      } },
+      { label: '移动到…', action: () => moveFolderDialog(f) },
+      { label: '上移', action: () => shiftFolder(f, -1) },
+      { label: '下移', action: () => shiftFolder(f, 1) },
+      '-',
+      { label: '删除文件夹', danger: true, action: async () => {
+        const n = descendants(f.id).reduce((s, id) => s + App.tree.notes.filter((x) => x.folder_id === id).length, 0);
+        const ok = await confirmBox('删除文件夹', '删除「' + f.name + '」及其子文件夹。' + (n ? '里面的 ' + n + ' 份笔记会移到「最近删除」，30 天内可以恢复。' : '里面没有笔记。'), '删除', true);
+        if (!ok) return;
+        try {
+          await api('DELETE', '/api/folders/' + f.id);
+          if (descendants(f.id).includes(App.folder)) App.folder = 'all';
+          await refreshTree(); toast('已删除文件夹');
+        } catch (e) { toast(e.message, true); }
+      } },
+    ]);
+  }
+  async function shiftFolder(f, delta) {
+    const ids = childrenOf(f.parent_id || null).map((x) => x.id);
+    const i = ids.indexOf(f.id), j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    try { await api('POST', '/api/folders/reorder', { parent_id: f.parent_id || null, ids }); await refreshTree(); } catch (e) { toast(e.message, true); }
+  }
+  async function newFolder(parent) {
+    const name = await promptBox(parent ? '新建子文件夹' : '新建文件夹', '', '创建');
+    if (!name) return;
+    try {
+      const f = await api('POST', '/api/folders', { name, parent_id: parent });
+      await refreshTree();
+      selectFolder(f.id);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function selectFolder(id) {
+    App.folder = id; store.set('folder', id);
+    App.search = ''; App.results = null; App.select = false; App.picked.clear();
+    renderFolders(); renderList();
+    if (id === 'trash') { await closeNote(); loadTrash(); }
+    setPane('list', true);
+  }
+
+  async function refreshTree() {
+    if (!$('#list-pane')) return;
+    try { await loadTree(); } catch (e) { return; }
+    renderFolders();
+    if (!App.dragNote) renderList();
+  }
+
+  let sortable = null;
+  function renderList() {
+    const pane = $('#list-pane');
+    if (!pane || !App.tree) return;
+    const scroll = pane.querySelector('.pane-body');
+    const keepScroll = scroll ? scroll.scrollTop : 0;
+    const hadFocus = document.activeElement && document.activeElement.classList.contains('search');
+    pane.textContent = '';
+    if (sortable) { sortable.destroy(); sortable = null; }
+    const isTrash = App.folder === 'trash';
+    const head = h('div', { class: 'pane-head' },
+      h('button', { class: 'icon-btn back-btn', text: '‹ 文件夹', onclick: () => { setPane('folders'); } }),
+      h('h2', { text: folderName(App.folder) }));
+    if (isTrash) {
+      head.append(h('button', { class: 'icon-btn', text: '清空', onclick: emptyTrash }));
+    } else {
+      head.append(
+        h('button', { class: 'icon-btn' + (App.select ? ' on' : ''), text: App.select ? '完成' : '选择', onclick: () => { App.select = !App.select; App.picked.clear(); renderList(); } }),
+        h('button', { class: 'icon-btn on', text: '＋ 新建', onclick: newNote }));
+    }
+    pane.append(head);
+    if (!isTrash) {
+      const search = h('input', { class: 'search', type: 'search', placeholder: '搜索全部笔记和速记', value: App.search });
+      search.addEventListener('input', debounce(() => { App.search = search.value.trim(); runSearch(); }, 250));
+      pane.append(h('div', { class: 'pane-head' }, search));
+      if (hadFocus) setTimeout(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); });
+    }
+    const list = h('ul', { class: 'note-list' });
+    let items;
+    if (isTrash) items = App.trash || [];
+    else if (App.search && App.results) items = App.results;
+    else items = notesInView();
+    for (const n of items) list.append(noteItem(n, isTrash));
+    const body = h('div', { class: 'pane-body' });
+    if (!items.length) {
+      body.append(h('div', { class: 'empty', text: isTrash ? '没有已删除的笔记。删除的笔记会在这里保留 30 天。'
+        : App.search ? '没有找到相关内容。' : '这里还没有笔记。\n点右上角「新建」开始写。' }));
+    } else body.append(list);
+    pane.append(body);
+    body.scrollTop = keepScroll;
+    if (App.select) {
+      pane.append(h('div', { class: 'select-bar' },
+        h('span', { class: 'n', text: '已选 ' + App.picked.size + ' 份' }),
+        h('button', { class: 'btn', text: '全选', onclick: () => { items.forEach((n) => n.kind === 'note' && App.picked.add(n.id)); renderList(); } }),
+        h('button', { class: 'btn', text: '分享', disabled: !App.picked.size, onclick: () => openShare([...App.picked], { askPad: true }) }),
+        h('button', { class: 'btn', text: '移动', disabled: !App.picked.size, onclick: () => moveDialog([...App.picked]) }),
+        h('button', { class: 'btn btn-danger', text: '删除', disabled: !App.picked.size, onclick: () => trashNotes([...App.picked]) })));
+    }
+    if (!isTrash && !App.search && !App.select && items.length > 1 && window.Sortable) {
+      let lastPoint = null;
+      const folderAt = (p) => {
+        if (!p) return null;
+        const el = document.elementFromPoint(p.x, p.y);
+        const row = el && el.closest('.folder-row');
+        return row && row.dataset.id !== 'trash' ? row : null;
+      };
+      const track = (e) => {
+        const t = e.touches ? e.touches[0] : e;
+        if (!t) return;
+        lastPoint = { x: t.clientX, y: t.clientY };
+        const row = folderAt(lastPoint);
+        document.querySelectorAll('.folder-row.drop-into').forEach((r) => { if (r !== row) r.classList.remove('drop-into'); });
+        if (row) row.classList.add('drop-into');
+      };
+      sortable = window.Sortable.create(list, {
+        animation: 150, delay: 300, delayOnTouchOnly: true, touchStartThreshold: 6,
+        forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4,
+        onStart: (e) => {
+          App.dragNote = e.item.dataset.id;
+          lastPoint = null;
+          document.addEventListener('mousemove', track, true);
+          document.addEventListener('touchmove', track, true);
+        },
+        onEnd: async (e) => {
+          document.removeEventListener('mousemove', track, true);
+          document.removeEventListener('touchmove', track, true);
+          const noteId = App.dragNote;
+          App.dragNote = null;
+          const row = folderAt(lastPoint);
+          clearDropMarks();
+          if (row) {
+            const fid = row.dataset.id === 'all' ? null : row.dataset.id;
+            await moveNotes([noteId], fid);
+            return;
+          }
+          const ids = [...list.children].map((li) => li.dataset.id);
+          const before = notesInView().map((n) => n.id);
+          if (ids.join() === before.join()) return;
+          try { await api('POST', '/api/notes/reorder', { ids }); } catch (e) { toast(e.message, true); }
+          refreshTree();
+        },
+      });
+    }
+  }
+
+  function noteItem(n, isTrash) {
+    const isPad = n.kind === 'pad';
+    const title = isPad ? '速记' : (n.title || '无标题');
+    const meta = isTrash ? '删除于 ' + fmtTime(n.deleted_at) : fmtTime(n.updated_at);
+    const li = h('li', { class: 'note-item' + (App.noteId === n.id ? ' on' : '') + (App.picked.has(n.id) ? ' picked' : ''), dataset: { id: n.id } },
+      App.select ? h('span', { class: 'check' }) : null,
+      h('div', { class: 'body' },
+        h('div', { class: 't' }, title, n.editor_is_agent && !isTrash ? h('span', { class: 'agent-tag', text: n.editor_name }) : null),
+        h('div', { class: 's' }, h('b', { text: meta }), n.snippet || '（空）')));
+    li.addEventListener('click', () => {
+      if (App.select) {
+        if (App.picked.has(n.id)) App.picked.delete(n.id); else App.picked.add(n.id);
+        renderList(); return;
+      }
+      if (isPad) { switchView('pad'); return; }
+      if (isTrash) { openTrashNote(n); return; }
+      openNote(n.id, true);
+    });
+    return li;
+  }
+
+  async function runSearch() {
+    if (!App.search) { App.results = null; renderList(); return; }
+    const q = App.search;
+    try {
+      const r = await api('GET', '/api/search?q=' + encodeURIComponent(q));
+      if (q === App.search) { App.results = r.results; renderList(); }
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function newNote() {
+    if (App.ctl) await App.ctl.flush();
+    try {
+      const folder = App.folder === 'all' || App.folder === 'trash' ? null : App.folder;
+      const n = await api('POST', '/api/notes', { folder_id: folder, title: '', content: '' });
+      App.search = ''; App.results = null;
+      await loadTree();
+      renderFolders(); renderList();
+      await openNote(n.id, true);
+      const t = $('#editor-pane .title-input'); if (t) t.focus();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function closeNote() {
+    if (App.ctl) await App.ctl.flush();
+    App.ctl = null; App.noteId = null; store.set('noteId', null);
+    renderEditorPane();
+  }
+
+  function updateListItem(id, title, content, doc) {
+    const li = document.querySelector('.note-item[data-id="' + id + '"]');
+    const n = App.tree && App.tree.notes.find((x) => x.id === id);
+    const snip = content.replace(TOKEN_RE, '[图片]').replace(/\s+/g, ' ').trim().slice(0, 90);
+    if (n) { n.title = title; n.snippet = snip; if (doc) { n.editor_is_agent = doc.editor_is_agent; n.editor_name = doc.editor_name; } }
+    if (!li) return;
+    const t = li.querySelector('.t'); if (t && t.firstChild) t.firstChild.textContent = title || '无标题';
+    if (t && doc) {
+      const tag = t.querySelector('.agent-tag');
+      if (tag) tag.remove();
+      if (doc.editor_is_agent) t.append(h('span', { class: 'agent-tag', text: doc.editor_name }));
+    }
+    const s = li.querySelector('.s'); if (s && s.lastChild && s.lastChild.nodeType === 3) s.lastChild.textContent = snip || '（空）';
+  }
+
+  function renderEditorPane() {
+    const pane = $('#editor-pane');
+    if (!pane) return null;
+    pane.textContent = '';
+    if (!App.noteId) {
+      pane.append(h('div', { class: 'placeholder-pane', text: App.folder === 'trash' ? '选择一份已删除的笔记查看' : '选择或新建一份笔记' }));
+      return null;
+    }
+    const status = h('div', { class: 'status' });
+    const conflict = h('div', { class: 'conflict', hidden: true });
+    const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: '300' });
+    const richEl = h('div');
+    const rich = new Rich(richEl, { placeholder: '正文…可以直接粘贴图片' });
+    title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); richEl.focus(); } });
+    const ctl = new DocCtl({ rich, title, status, conflict, onMeta: (r, b) => updateListItem(r.id, b.title != null ? b.title : r.title, b.content || '', r) });
+    const id = App.noteId;
+    const bar = h('div', { class: 'editor-bar' },
+      h('button', { class: 'icon-btn back-btn', text: '‹ 返回', onclick: async () => { await ctl.flush(); history.length > 1 && window.innerWidth <= 820 && history.state && history.state.pane === 'editor' ? history.back() : setPane('list'); } }),
+      status, h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', text: '图片', onclick: () => pickImages(rich) }),
+      h('button', { class: 'icon-btn', text: '历史', onclick: () => openHistory(ctl) }),
+      h('button', { class: 'icon-btn on', text: '分享', onclick: () => openShare([id]) }));
+    const more = h('button', { class: 'icon-btn', text: '⋯' });
+    more.addEventListener('click', () => menu(more, [
+      { label: '移动到文件夹…', action: () => moveDialog([id]) },
+      { label: '立即备份当前内容', action: async () => { await ctl.flush(); const r = await api('POST', '/api/docs/' + id + '/snapshot', { reason: '手动备份' }); toast(r.snapshot_id ? '已备份' : '内容与最近的备份相同'); } },
+      '-',
+      { label: '删除笔记', danger: true, action: () => trashNotes([id]) },
+    ]));
+    bar.append(more);
+    pane.append(h('div', { class: 'editor-wrap' }, bar,
+      h('div', { class: 'editor-scroll' }, h('div', { class: 'editor-inner' }, conflict, title, richEl))));
+    App.ctl = ctl;
+    return ctl;
+  }
+
+  async function openNote(id, user) {
+    if (App.ctl && App.ctl.id !== id) await App.ctl.flush();
+    App.noteId = id; store.set('noteId', id);
+    document.querySelectorAll('.note-item.on').forEach((el) => el.classList.remove('on'));
+    const li = document.querySelector('.note-item[data-id="' + id + '"]'); if (li) li.classList.add('on');
+    const ctl = renderEditorPane();
+    if (user) setPane('editor', true);
+    try { await ctl.open(id); } catch (e) { toast(e.message, true); }
+  }
+
+  async function moveNotes(ids, folderId) {
+    try {
+      await api('POST', '/api/notes/move', { ids, folder_id: folderId });
+      toast('已移动到「' + (folderId ? folderName(folderId) : '全部笔记（不在文件夹中）') + '」');
+      App.picked.clear(); App.select = false;
+      await refreshTree();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function folderPicker(onPick, disabled, rootLabel) {
+    const box = h('div', { class: 'move-tree' });
+    box.append(h('button', { text: rootLabel, onclick: () => onPick(null) }));
+    const walk = (pid, depth) => {
+      for (const f of childrenOf(pid)) {
+        const b = h('button', { text: '▸ ' + f.name, disabled: disabled && disabled.includes(f.id), onclick: () => onPick(f.id) });
+        b.style.paddingLeft = (10 + (depth + 1) * 16) + 'px';
+        box.append(b); walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return box;
+  }
+  function moveDialog(ids) {
+    const m = modal('移动 ' + ids.length + ' 份笔记到', folderPicker((fid) => { m.close(); moveNotes(ids, fid); }, null, '不放入文件夹'));
+  }
+  function moveFolderDialog(f) {
+    const m = modal('把「' + f.name + '」移动到', folderPicker(async (pid) => {
+      m.close();
+      try { await api('PATCH', '/api/folders/' + f.id, { parent_id: pid }); await refreshTree(); } catch (e) { toast(e.message, true); }
+    }, descendants(f.id), '顶层'));
+  }
+
+  async function trashNotes(ids) {
+    const ok = await confirmBox('删除笔记', '把 ' + ids.length + ' 份笔记移到「最近删除」？30 天内可以恢复。', '删除', true);
+    if (!ok) return;
+    try {
+      if (App.ctl && ids.includes(App.ctl.id)) { await App.ctl.flush(); App.ctl = null; App.noteId = null; store.set('noteId', null); renderEditorPane(); setPane('list'); }
+      await api('POST', '/api/notes/trash', { ids });
+      App.picked.clear(); App.select = false;
+      await refreshTree(); toast('已移到最近删除');
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function loadTrash() {
+    try { App.trash = (await api('GET', '/api/trash')).notes; } catch (e) { App.trash = []; toast(e.message, true); }
+    renderList();
+  }
+  async function openTrashNote(n) {
+    const pane = $('#editor-pane');
+    pane.textContent = '';
+    App.noteId = null;
+    const doc = await api('GET', '/api/docs/' + n.id);
+    const richEl = h('div');
+    const rich = new Rich(richEl, { readOnly: true });
+    rich.setText(doc.content);
+    pane.append(h('div', { class: 'editor-wrap' },
+      h('div', { class: 'editor-bar' },
+        h('button', { class: 'icon-btn back-btn', text: '‹ 返回', onclick: () => setPane('list') }),
+        h('div', { class: 'status', text: '删除于 ' + fmtTime(doc.deleted_at) }), h('div', { class: 'spacer' }),
+        h('button', { class: 'btn', text: '恢复', onclick: async () => { await api('POST', '/api/trash/restore', { ids: [n.id] }); toast('已恢复'); await refreshTree(); loadTrash(); pane.textContent = ''; setPane('list'); } }),
+        h('button', { class: 'btn btn-danger', text: '永久删除', onclick: async () => {
+          if (!await confirmBox('永久删除', '永久删除这份笔记和它的全部历史备份，不能撤销。', '永久删除', true)) return;
+          await api('POST', '/api/trash/purge', { ids: [n.id] }); toast('已永久删除'); await refreshTree(); loadTrash(); pane.textContent = ''; setPane('list');
+        } })),
+      h('div', { class: 'editor-scroll' }, h('div', { class: 'editor-inner' },
+        h('div', { class: 'readonly-note', text: '这份笔记在「最近删除」中，只能查看。恢复后可以继续编辑。' }),
+        h('div', { class: 'title-input', text: doc.title || '无标题' }), richEl))));
+    setPane('editor', true);
+  }
+  async function emptyTrash() {
+    if (!App.trash || !App.trash.length) return;
+    if (!await confirmBox('清空最近删除', '永久删除这里的 ' + App.trash.length + ' 份笔记和它们的历史备份，不能撤销。', '清空', true)) return;
+    try { await api('POST', '/api/trash/purge', { all: true }); toast('已清空'); await refreshTree(); loadTrash(); $('#editor-pane').textContent = ''; } catch (e) { toast(e.message, true); }
+  }
+
+  // ------------------------------------------------------------ share
+  async function openShare(ids, opts = {}) {
+    if (App.ctl) await App.ctl.flush();
+    const body = h('div');
+    const generate = async (docIds) => {
+      body.textContent = '';
+      body.append(h('div', { class: 'hint', text: '正在生成分享码…' }));
+      let s;
+      try { s = await api('POST', '/api/shares', { doc_ids: docIds }); } catch (e) { body.textContent = ''; body.append(h('div', { class: 'hint', text: '生成失败：' + e.message })); return; }
+      body.textContent = '';
+      const left = h('span');
+      const tick = () => {
+        const sec = Math.max(0, Math.round(s.expires_at - Date.now() / 1000));
+        left.textContent = sec ? '剩余 ' + Math.floor(sec / 60) + ' 分 ' + pad2(sec % 60) + ' 秒，只能兑换一次' : '已过期，请重新生成';
+        if (!sec) clearInterval(timer);
+      };
+      const timer = setInterval(tick, 1000); tick();
+      m.close = ((orig) => () => { clearInterval(timer); orig(); })(m.close);
+      const ta = h('textarea', { class: 'share-text', readonly: true, value: s.text });
+      body.append(
+        h('ul', { class: 'share-items' }, s.docs.map((d) => h('li', { text: d.kind === 'pad' ? '速记' : (d.title || '无标题') }))),
+        h('div', { class: 'share-code', text: s.code }),
+        h('div', { class: 'hint' }, left),
+        h('div', { class: 'hint', style: { margin: '12px 0 6px' }, text: '把下面这段话发给 Agent。它会用分享码建立长期连接，之后可以读取、整理和写入这些内容；随时可以在「Agent 连接管理」里断开。' }),
+        ta);
+      foot.textContent = '';
+      foot.append(
+        h('button', { class: 'btn', text: '只复制分享码', onclick: async () => toast(await copyText(s.code) ? '已复制分享码' : '复制失败，请手动选择', !1) }),
+        h('button', { class: 'btn btn-primary', text: '复制分享文案', onclick: async () => { if (await copyText(s.text)) toast('已复制，可以粘贴给 Agent'); else { ta.select(); toast('请手动复制', true); } } }));
+      if (window.innerWidth > 820) setTimeout(() => ta.select(), 50);
+    };
+    const foot = h('div', { style: { display: 'contents' } });
+    const m = modal('分享给 Agent', body, [foot]);
+    if (opts.askPad && !ids.includes('pad')) {
+      const cb = h('input', { type: 'checkbox' });
+      const titles = ids.map((id) => { const n = App.tree.notes.find((x) => x.id === id); return n ? (n.title || '无标题') : id; });
+      body.append(h('div', { class: 'sec-title', text: '将分享 ' + ids.length + ' 份笔记' }),
+        h('ul', { class: 'share-items' }, titles.map((t) => h('li', { text: t }))),
+        h('label', { class: 'check-line' }, cb, '同时分享「速记」'));
+      foot.append(h('button', { class: 'btn btn-primary', text: '生成分享码', onclick: () => generate(cb.checked ? ['pad', ...ids] : ids) }));
+    } else generate(ids);
+  }
+
+  async function openConnections() {
+    const body = h('div', { class: 'hint', text: '载入中…' });
+    const m = modal('Agent 连接管理', body);
+    const load = async () => {
+      let conns, shares;
+      try { [conns, shares] = await Promise.all([api('GET', '/api/connections'), api('GET', '/api/shares')]); }
+      catch (e) { body.textContent = '载入失败：' + e.message; return; }
+      body.textContent = ''; body.className = '';
+      body.append(h('div', { class: 'sec-title', text: '已连接的 Agent（' + conns.connections.length + '）' }));
+      if (!conns.connections.length) body.append(h('div', { class: 'hint', style: { marginBottom: '16px' }, text: '还没有 Agent 连接。在速记或笔记里点「分享」生成分享码。' }));
+      for (const c of conns.connections) {
+        body.append(h('div', { class: 'conn' },
+          h('div', { class: 'row' }, h('span', { class: 'nm', text: c.name }),
+            h('button', { class: 'btn btn-danger', text: '断开', onclick: async () => {
+              if (!await confirmBox('断开连接', '断开后「' + c.name + '」的令牌立即失效，不能再读取或修改这些内容。', '断开', true)) return;
+              await api('DELETE', '/api/connections/' + c.id); toast('已断开'); load();
+            } })),
+          h('div', { class: 'sub', text: '连接于 ' + fmtTime(c.created_at) + (c.last_used_at ? ' · 最近访问 ' + fmtTime(c.last_used_at) : '') }),
+          h('ul', {}, c.docs.map((d) => h('li', { text: d.title })))));
+      }
+      body.append(h('div', { class: 'sec-title', style: { marginTop: '18px' }, text: '尚未使用的分享码（' + shares.shares.length + '）' }));
+      if (!shares.shares.length) body.append(h('div', { class: 'hint', text: '没有。分享码 30 分钟后自动失效。' }));
+      for (const s of shares.shares) {
+        body.append(h('div', { class: 'conn' },
+          h('div', { class: 'row' }, h('span', { class: 'nm', text: s.titles.join('、') || '（内容已删除）' }),
+            h('button', { class: 'btn', text: '作废', onclick: async () => { await api('DELETE', '/api/shares/' + s.id); load(); } })),
+          h('div', { class: 'sub', text: '生成于 ' + fmtTime(s.created_at) + ' · ' + fmtTime(s.expires_at) + ' 失效' })));
+      }
+    };
+    load();
+    return m;
+  }
+
+  // ------------------------------------------------------------ history
+  async function openHistory(ctl) {
+    if (!ctl || !ctl.id) return;
+    await ctl.flush();
+    const id = ctl.id;
+    const list = h('div', { class: 'hist-list' });
+    const view = h('div', { class: 'hist-view' }, h('div', { class: 'empty', text: '选择左侧的一个备份查看' }));
+    const snapBtn = h('button', { class: 'btn', text: '立即备份当前' });
+    const m = modal('历史备份', h('div', { class: 'hist' }, list, view), null, { wide: true, flush: true, headExtra: [snapBtn] });
+    snapBtn.addEventListener('click', async () => {
+      try { const r = await api('POST', '/api/docs/' + id + '/snapshot', { reason: '手动备份' }); toast(r.snapshot_id ? '已备份当前内容' : '当前内容与最近的备份相同'); load(); } catch (e) { toast(e.message, true); }
+    });
+    const show = async (v, el) => {
+      list.querySelectorAll('.hist-item.on').forEach((x) => x.classList.remove('on'));
+      el.classList.add('on');
+      view.textContent = '';
+      view.append(h('div', { class: 'empty', text: '载入中…' }));
+      let full;
+      try { full = await api('GET', '/api/docs/' + id + '/versions/' + v.id); } catch (e) { view.textContent = e.message; return; }
+      const richEl = h('div');
+      new Rich(richEl, { readOnly: true }).setText(full.content);
+      view.textContent = '';
+      view.append(
+        h('div', { class: 'bar' },
+          h('div', { class: 'meta', text: fmtTime(full.created_at) + ' · 写入者：' + (full.editor_name || '未知') + ' · ' + full.length + ' 字符' }),
+          h('button', { class: 'btn', text: '复制全文', onclick: async () => toast(await copyText(full.content) ? '已复制' : '复制失败', false) }),
+          h('button', { class: 'btn btn-primary', text: '恢复此版本', onclick: async () => {
+            if (!await confirmBox('恢复历史版本', '用这个备份替换当前内容。当前内容会先自动备份，之后仍可以找回。', '恢复')) return;
+            try {
+              const doc = await api('POST', '/api/docs/' + id + '/versions/' + v.id + '/restore');
+              if (ctl.id === id) { ctl.hideConflict(); ctl.apply(doc); if (ctl.onMeta) ctl.onMeta(doc, doc); }
+              m.close(); toast('已恢复到 ' + fmtTime(full.created_at) + ' 的版本');
+            } catch (e) { toast(e.message, true); }
+          } })),
+        h('div', { class: 'content' }, full.title && id !== 'pad' ? h('h4', { text: full.title }) : null, richEl));
+    };
+    const load = async () => {
+      list.textContent = '';
+      let r;
+      try { r = await api('GET', '/api/docs/' + id + '/versions'); } catch (e) { list.append(h('div', { class: 'empty', text: e.message })); return; }
+      if (!r.versions.length) { list.append(h('div', { class: 'empty', text: '还没有备份。\n编辑者切换（你 ↔ Agent）、大范围修改时会自动备份，每份最多保留 ' + r.max + ' 个。' })); return; }
+      list.append(h('div', { class: 'hint', style: { padding: '8px 14px' }, text: '共 ' + r.versions.length + ' 个，最多保留 ' + r.max + ' 个' }));
+      r.versions.forEach((v, i) => {
+        const el = h('div', { class: 'hist-item' },
+          h('div', { class: 'when', text: fmtTime(v.created_at) }),
+          h('div', { class: 'why', text: v.reason + (v.editor_name ? ' · 内容来自 ' + v.editor_name : '') }),
+          h('div', { class: 'pv', text: (v.title && id !== 'pad' ? v.title + ' — ' : '') + (v.preview || '（空）') }));
+        el.addEventListener('click', () => show(v, el));
+        list.append(el);
+        if (i === 0 && window.innerWidth > 820) show(v, el);
+      });
+    };
+    load();
+  }
+
+  // ------------------------------------------------------------ global events
+  setInterval(() => { if (document.visibilityState === 'visible' && App.ctl) App.ctl.poll(); }, 6000);
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && App.view === 'notes' && !App.dragNote && !App.dragFolder && !App.select && $('#list-pane')) refreshTree();
+  }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { if (App.ctl) App.ctl.flushBeacon(); }
+    else if (App.ctl) { App.ctl.poll(); if (App.view === 'notes') refreshTree(); }
+  });
+  window.addEventListener('pagehide', () => { if (App.ctl) App.ctl.flushBeacon(); });
+  window.addEventListener('beforeunload', (e) => {
+    if (App.ctl && App.ctl.dirty) { App.ctl.flushBeacon(); }
+    if (App.ctl && (App.ctl.rich.pending() || App.ctl.conflictDoc)) { e.preventDefault(); e.returnValue = ''; }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (App.ctl) App.ctl.flush().then(() => App.ctl && !App.ctl.dirty && toast('已保存')); }
+  });
+
+  window.__nb = App;
+  start();
+})();
