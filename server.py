@@ -51,6 +51,8 @@ MAX_TITLE = 300
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 IMAGE_URL_TTL = 2 * 3600
 PAD_ID = "pad"
+TODO_SCOPE = "todos"  # pseudo doc id that grants a connection access to the to-do list
+MAX_TODO_TEXT = 500
 HUMAN = "human"
 HUMAN_NAME = "我"
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -91,6 +93,11 @@ CREATE TABLE IF NOT EXISTS connections(
   created_at REAL NOT NULL, last_used_at REAL, revoked_at REAL, share_id TEXT);
 CREATE TABLE IF NOT EXISTS connection_docs(
   connection_id TEXT NOT NULL, doc_id TEXT NOT NULL, PRIMARY KEY(connection_id, doc_id));
+CREATE TABLE IF NOT EXISTS todos(
+  id TEXT PRIMARY KEY, text TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, done_at REAL, archived_at REAL, deleted_at REAL,
+  creator_name TEXT, editor TEXT, editor_name TEXT);
+CREATE INDEX IF NOT EXISTS todos_state ON todos(deleted_at, archived_at, position);
 CREATE TABLE IF NOT EXISTS images(
   key TEXT PRIMARY KEY, created_at REAL NOT NULL, mime TEXT, size INTEGER, uploader TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -545,10 +552,35 @@ CODE_LIMIT = RateLimiter(15, 60, 900)
 
 # ---------------------------------------------------------------- texts for agents
 
+def share_label(d):
+    if d["kind"] == "pad":
+        return "速记（通用速记板）"
+    if d["kind"] == TODO_SCOPE:
+        return "提醒（待办清单）"
+    return "《%s》" % (d["title"] or "无标题")
+
+
 def share_text(code, expires_at, docs):
-    items = "\n".join("- %s%s（id: %s）" % ("速记（通用速记板）" if d["kind"] == "pad" else "《%s》" % (d["title"] or "无标题"),
-                                           "" if d["kind"] == "pad" else "", d["id"]) for d in docs)
+    items = "\n".join("- %s（id: %s）" % (share_label(d), d["id"]) for d in docs)
+    has_docs = any(d["kind"] != TODO_SCOPE for d in docs)
+    has_todos = any(d["kind"] == TODO_SCOPE for d in docs)
+    usage = ""
+    if has_docs:
+        usage += ("   笔记：GET %(u)s/api/agent/docs 列出可访问内容；GET /api/agent/docs/<id> 读取；"
+                  "PUT /api/agent/docs/<id> 改写（带 base_rev）；POST /api/agent/docs/<id>/append 追加；"
+                  "GET /api/agent/docs/<id>/versions 查看历史版本，POST .../versions/<vid>/restore 恢复。\n")
+    if has_todos:
+        usage += ("   提醒：GET %(u)s/api/agent/todos 列出待办；POST /api/agent/todos 新建；"
+                  "PATCH /api/agent/todos/<id> 改文字、完成（done）或归档（archived）；"
+                  "DELETE /api/agent/todos/<id> 删除（30 天内可恢复）。\n")
+    notes = ""
+    if has_docs:
+        notes += ("笔记内容是纯文本，图片以 ![图片](nbimg:<key>) 的形式嵌在正文里，改写时请原样保留这些标记。"
+                  "你改动时服务器会自动保留备份（每份最多 30 个），我也可以随时在网页上恢复。")
+    if has_todos:
+        notes += "待办是一条一条的事项，可以新建、修改、完成、归档和删除；删除的待办 30 天内可以恢复。"
     u = PUBLIC_URL
+    usage = usage % {"u": u}
     return (
         "【快捷记事本 · Agent 接入邀请】\n"
         "这是我的私人笔记服务「快捷记事本」（%(u)s）。我把下面 %(n)d 份内容交给你，授权你长期读取和修改：\n"
@@ -562,13 +594,11 @@ def share_text(code, expires_at, docs):
         "2. 返回的 token 长期有效，直到我在记事本里断开这个连接。请把 token 保存在你的持久记忆或本地私有配置里，"
         "以后每次请求都带请求头 Authorization: Bearer <token>。不要把 token 写进公开位置或对外输出。\n"
         "3. 开始操作前先读完整接口说明：GET %(u)s/api/agent/guide\n"
-        "   常用：GET %(u)s/api/agent/docs 列出可访问内容；GET /api/agent/docs/<id> 读取；"
-        "PUT /api/agent/docs/<id> 改写（带 base_rev）；POST /api/agent/docs/<id>/append 追加；"
-        "GET /api/agent/docs/<id>/versions 查看历史版本，POST .../versions/<vid>/restore 恢复。\n\n"
-        "说明：内容是纯文本，图片以 ![图片](nbimg:<key>) 的形式嵌在正文里，改写时请原样保留这些标记。"
-        "你改动时服务器会自动保留备份（每份最多 30 个），我也可以随时在网页上恢复。"
+        "%(usage)s\n"
+        "说明：%(notes)s"
         "除非我另有要求，请保持原有结构和措辞，只做我让你做的事。\n"
-    ) % {"u": u, "n": len(docs), "items": items, "code": code, "exp": bj_time(expires_at, "%m-%d %H:%M")}
+    ) % {"u": u, "n": len(docs), "items": items, "code": code, "exp": bj_time(expires_at, "%m-%d %H:%M"),
+         "usage": usage, "notes": notes}
 
 
 def agent_guide():
@@ -609,22 +639,43 @@ POST %(u)s/api/agent/connect
 | POST | /api/agent/docs/<id>/snapshot | 立即备份当前内容：`{"reason"?: "整理前备份"}` |
 | POST | /api/agent/images/upload-token | 申请图片上传凭证：`{"mime": "image/png", "size": 12345}` |
 
-## 3. 并发与备份
+## 3. 提醒（待办清单）
+
+分享内容里有「提醒」（id 为 `todos`）时，可以操作用户的待办清单。没有分享提醒的连接调用这些接口会得到 403；`GET /api/agent/me` 的 `todos` 字段说明本连接是否可以访问。
+
+每条待办：`{"id", "text", "done", "done_at", "archived", "archived_at", "position", "created_at", "updated_at", "created_by", "editor_name"}`。
+状态只有三种：待办（`done=false`）、已完成（`done=true, archived=false`）、已归档（`done=true, archived=true`）。只有已完成的待办可以归档。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | /api/agent/todos | 当前清单：`items` 里先是待办（按用户排的顺序），再是已完成（最近完成的在前），另有各状态计数 |
+| GET | /api/agent/todos/archived | 已归档的待办（最近归档的在前） |
+| GET | /api/agent/todos/deleted | 最近删除的待办（保留 30 天） |
+| POST | /api/agent/todos | 新建：`{"text": "..."}`，或一次多条 `{"items": ["...", "..."]}`；新待办排在最前，多条时保持给出的顺序 |
+| PATCH | /api/agent/todos/<id> | 修改：`{"text"?: "...", "done"?: true, "archived"?: true}`，省略的字段不变；`done=false` 会同时取消归档 |
+| DELETE | /api/agent/todos/<id> | 删除（移到最近删除，30 天内可恢复） |
+| POST | /api/agent/todos/<id>/restore | 从最近删除中恢复 |
+| POST | /api/agent/todos/archive-done | 把全部已完成的待办归档，返回 `{"archived": 数量}` |
+| POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，其他待办不动 |
+
+待办文字是一行纯文本（换行会变成空格），最多 %(max_todo)d 字。
+
+## 4. 并发与备份
 
 - 改写时建议带上读取时拿到的 `base_rev`。如果用户或别的 Agent 在此期间改过，会返回 409，响应里的 `doc` 是最新版本；请重新读取、合并后再写。不带 `base_rev` 会直接覆盖。
 - 服务器在以下情况自动保留改动前的版本：编辑者切换（用户 ↔ Agent、Agent ↔ Agent）、一次改动范围较大、累计改动较多、恢复历史版本前。大改之前不必自己备份，但可以用 snapshot 接口加一个说明。
 - 每份内容最多保留 30 个备份，超出时删除最旧的。
 
-## 4. 上传图片（可选）
+## 5. 上传图片（可选）
 
 1. `POST /api/agent/images/upload-token` 得到 `{"upload_url", "token", "key"}`。
 2. 以 multipart/form-data 向 `upload_url` 提交字段 `token`、`key` 和文件字段 `file`。
 3. 把 `![图片](nbimg:<key>)` 写进正文。
 
-## 5. 错误
+## 6. 错误
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容，404 不存在或已删除，409 版本冲突，413 内容过长，429 请求过多。
-""" % {"u": u}
+""" % {"u": u, "max_todo": MAX_TODO_TEXT}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -886,7 +937,9 @@ def r_logout(req, body):
 
 @route("GET", "/api/me")
 def r_me(req, body):
-    return {"ok": True, "public_url": PUBLIC_URL, "images": QINIU is not None}
+    with STORE.tx() as db:
+        n = db.execute("SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done_at IS NULL").fetchone()["n"]
+    return {"ok": True, "public_url": PUBLIC_URL, "images": QINIU is not None, "todo_open": n}
 
 
 @route("GET", "/api/tree")
@@ -1145,7 +1198,7 @@ def r_create_share(req, body):
     with STORE.tx() as db:
         docs = []
         for did in ids:
-            docs.append(doc_public(doc_row(db, did), full=False))
+            docs.append(TODO_ITEM if did == TODO_SCOPE else doc_public(doc_row(db, did), full=False))
         sid = new_id()
         db.execute("INSERT INTO shares(id, code_hash, doc_ids, created_at, expires_at) VALUES(?,?,?,?,?)",
                    (sid, sha256_hex(raw), json.dumps(ids), t, t + SHARE_TTL))
@@ -1157,6 +1210,9 @@ def r_create_share(req, body):
 def share_public(db, s):
     titles = []
     for did in json.loads(s["doc_ids"]):
+        if did == TODO_SCOPE:
+            titles.append(TODO_ITEM["title"])
+            continue
         r = db.execute("SELECT kind, title FROM docs WHERE id=?", (did,)).fetchone()
         if r:
             titles.append("速记" if r["kind"] == "pad" else (r["title"] or "无标题"))
@@ -1186,6 +1242,8 @@ def r_connections(req, body):
             for r in db.execute("SELECT d.id, d.kind, d.title FROM connection_docs cd JOIN docs d ON d.id=cd.doc_id "
                                 "WHERE cd.connection_id=? AND d.deleted_at IS NULL", (c["id"],)):
                 docs.append({"id": r["id"], "kind": r["kind"], "title": "速记" if r["kind"] == "pad" else (r["title"] or "无标题")})
+            if has_todo_scope(db, c["id"]):
+                docs.insert(0, dict(TODO_ITEM))
             out.append({"id": c["id"], "name": c["name"], "created_at": c["created_at"],
                         "last_used_at": c["last_used_at"], "docs": docs})
     return {"connections": out}
@@ -1195,6 +1253,197 @@ def r_connections(req, body):
 def r_revoke(req, body, cid):
     with STORE.tx() as db:
         db.execute("UPDATE connections SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (now(), cid))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- todos (human + agent)
+
+TODO_ITEM = {"id": TODO_SCOPE, "kind": TODO_SCOPE, "title": "提醒"}
+TODO_LIVE = "deleted_at IS NULL AND archived_at IS NULL"
+
+
+def has_todo_scope(db, connection_id):
+    return db.execute("SELECT 1 FROM connection_docs WHERE connection_id=? AND doc_id=?",
+                      (connection_id, TODO_SCOPE)).fetchone() is not None
+
+
+def todo_actor(req, db):
+    """Who is acting on the to-do list; agents need the list in their share scope."""
+    if req.agent:
+        if not has_todo_scope(db, req.agent["id"]):
+            raise ApiError(403, "提醒（待办清单）不在本次分享范围内")
+        return req.agent["editor"], req.agent["name"]
+    return HUMAN, HUMAN_NAME
+
+
+def clean_todo_text(t):
+    if not isinstance(t, str):
+        raise ApiError(400, "text 必须是字符串")
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        raise ApiError(400, "待办内容不能为空")
+    if len(t) > MAX_TODO_TEXT:
+        raise ApiError(400, "待办内容过长（最多 %d 字）" % MAX_TODO_TEXT)
+    return t
+
+
+def todo_public(r):
+    d = {
+        "id": r["id"], "text": r["text"], "done": r["done_at"] is not None, "done_at": r["done_at"],
+        "archived": r["archived_at"] is not None, "archived_at": r["archived_at"], "position": r["position"],
+        "created_at": r["created_at"], "updated_at": r["updated_at"], "created_by": r["creator_name"] or "",
+        "editor_name": r["editor_name"] or "", "editor_is_agent": bool(r["editor"] and r["editor"] != HUMAN),
+    }
+    if r["deleted_at"] is not None:
+        d["deleted_at"] = r["deleted_at"]
+    return d
+
+
+def todo_row(db, tid, deleted=False):
+    r = db.execute("SELECT * FROM todos WHERE id=?", (tid,)).fetchone()
+    if not r or (r["deleted_at"] is not None) != deleted:
+        raise ApiError(404, "待办不存在" if not deleted else "这条待办不在最近删除中")
+    return r
+
+
+def todo_counts(db):
+    r = db.execute(
+        "SELECT SUM(deleted_at IS NULL AND done_at IS NULL) AS open, "
+        "SUM(deleted_at IS NULL AND done_at IS NOT NULL AND archived_at IS NULL) AS done, "
+        "SUM(deleted_at IS NULL AND archived_at IS NOT NULL) AS archived, "
+        "SUM(deleted_at IS NOT NULL) AS deleted FROM todos").fetchone()
+    return {"open_count": r["open"] or 0, "done_count": r["done"] or 0,
+            "archived_count": r["archived"] or 0, "deleted_count": r["deleted"] or 0}
+
+
+@route("GET", "/api/todos")
+@route("GET", "/api/agent/todos", auth="agent")
+def r_todos(req, body):
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        open_rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NULL ORDER BY position, created_at" % TODO_LIVE).fetchall()
+        done_rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NOT NULL ORDER BY done_at DESC" % TODO_LIVE).fetchall()
+        out = {"items": [todo_public(r) for r in open_rows + done_rows]}
+        out.update(todo_counts(db))
+        return out
+
+
+@route("GET", "/api/todos/archived")
+@route("GET", "/api/agent/todos/archived", auth="agent")
+def r_todos_archived(req, body):
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND archived_at IS NOT NULL ORDER BY archived_at DESC").fetchall()
+        return {"items": [todo_public(r) for r in rows]}
+
+
+@route("GET", "/api/todos/deleted")
+@route("GET", "/api/agent/todos/deleted", auth="agent")
+def r_todos_deleted(req, body):
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").fetchall()
+        return {"items": [todo_public(r) for r in rows], "keep_days": TRASH_TTL // 86400}
+
+
+@route("POST", "/api/todos")
+@route("POST", "/api/agent/todos", auth="agent")
+def r_todo_create(req, body):
+    if "items" in body:
+        raw = body.get("items")
+        if not isinstance(raw, list) or not raw or len(raw) > 200:
+            raise ApiError(400, "items 必须是 1 到 200 条文字组成的数组")
+        texts = [clean_todo_text(x) for x in raw]
+    else:
+        texts = [clean_todo_text(body.get("text"))]
+    with STORE.tx() as db:
+        editor, name = todo_actor(req, db)
+        low = db.execute("SELECT MIN(position) AS p FROM todos").fetchone()["p"]
+        base = (low if low is not None else 0) - len(texts)
+        t = now()
+        ids = []
+        for i, text in enumerate(texts):
+            tid = new_id()
+            db.execute("INSERT INTO todos(id, text, position, created_at, updated_at, creator_name, editor, editor_name) "
+                       "VALUES(?,?,?,?,?,?,?,?)", (tid, text, base + i, t, t, name, editor, name))
+            ids.append(tid)
+        items = [todo_public(todo_row(db, i)) for i in ids]
+    return items[0] if "items" not in body else {"items": items}
+
+
+@route("PATCH", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)")
+@route("PATCH", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)", auth="agent")
+def r_todo_update(req, body, tid):
+    with STORE.tx() as db:
+        editor, name = todo_actor(req, db)
+        r = todo_row(db, tid)
+        text, done_at, archived_at = r["text"], r["done_at"], r["archived_at"]
+        t = now()
+        if "text" in body:
+            text = clean_todo_text(body.get("text"))
+        if "done" in body:
+            if body.get("done"):
+                done_at = done_at or t
+            else:
+                done_at = archived_at = None
+        if "archived" in body:
+            if body.get("archived"):
+                if done_at is None:
+                    raise ApiError(400, "只有已完成的待办可以归档")
+                archived_at = archived_at or t
+            else:
+                archived_at = None
+        if (text, done_at, archived_at) != (r["text"], r["done_at"], r["archived_at"]):
+            db.execute("UPDATE todos SET text=?, done_at=?, archived_at=?, updated_at=?, editor=?, editor_name=? WHERE id=?",
+                       (text, done_at, archived_at, t, editor, name, tid))
+        return todo_public(todo_row(db, tid))
+
+
+@route("DELETE", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)")
+@route("DELETE", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)", auth="agent")
+def r_todo_delete(req, body, tid):
+    with STORE.tx() as db:
+        editor, name = todo_actor(req, db)
+        todo_row(db, tid)
+        db.execute("UPDATE todos SET deleted_at=?, editor=?, editor_name=? WHERE id=?", (now(), editor, name, tid))
+    return {"ok": True}
+
+
+@route("POST", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)/restore")
+@route("POST", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)/restore", auth="agent")
+def r_todo_restore(req, body, tid):
+    with STORE.tx() as db:
+        editor, name = todo_actor(req, db)
+        todo_row(db, tid, deleted=True)
+        db.execute("UPDATE todos SET deleted_at=NULL, updated_at=?, editor=?, editor_name=? WHERE id=?", (now(), editor, name, tid))
+        return todo_public(todo_row(db, tid))
+
+
+@route("POST", "/api/todos/archive-done")
+@route("POST", "/api/agent/todos/archive-done", auth="agent")
+def r_todo_archive_done(req, body):
+    with STORE.tx() as db:
+        editor, name = todo_actor(req, db)
+        t = now()
+        cur = db.execute("UPDATE todos SET archived_at=?, updated_at=?, editor=?, editor_name=? "
+                         "WHERE %s AND done_at IS NOT NULL" % TODO_LIVE, (t, t, editor, name))
+    return {"ok": True, "archived": cur.rowcount}
+
+
+@route("POST", "/api/todos/reorder")
+@route("POST", "/api/agent/todos/reorder", auth="agent")
+def r_todo_reorder(req, body):
+    ids = list(dict.fromkeys(id_list(body)))
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = [db.execute("SELECT id, position FROM todos WHERE id=? AND deleted_at IS NULL", (i,)).fetchone() for i in ids]
+        if any(r is None for r in rows):
+            raise ApiError(400, "包含不存在的待办")
+        positions = sorted(r["position"] for r in rows)
+        if len(set(positions)) < len(positions):
+            positions = [positions[0] + i * 1e-3 for i in range(len(positions))]
+        for i, tid in enumerate(ids):
+            db.execute("UPDATE todos SET position=? WHERE id=?", (positions[i], tid))
     return {"ok": True}
 
 
@@ -1258,13 +1507,18 @@ def r_connect(req, body):
         db.execute("INSERT INTO connections(id, token_hash, name, created_at, last_used_at, share_id) VALUES(?,?,?,?,?,?)",
                    (cid, sha256_hex(token), name, t, t, s["id"]))
         docs = []
+        todos = False
         for did in json.loads(s["doc_ids"]):
+            if did == TODO_SCOPE:
+                db.execute("INSERT OR IGNORE INTO connection_docs(connection_id, doc_id) VALUES(?,?)", (cid, did))
+                todos = True
+                continue
             r = db.execute("SELECT * FROM docs WHERE id=? AND deleted_at IS NULL", (did,)).fetchone()
             if r:
                 db.execute("INSERT OR IGNORE INTO connection_docs(connection_id, doc_id) VALUES(?,?)", (cid, did))
                 docs.append(agent_doc_meta(db, r))
         db.execute("UPDATE shares SET used_at=?, connection_id=? WHERE id=?", (t, cid, s["id"]))
-    return {"token": token, "connection_id": cid, "name": name, "docs": docs,
+    return {"token": token, "connection_id": cid, "name": name, "docs": docs, "todos": todos,
             "guide": PUBLIC_URL + "/api/agent/guide",
             "note": "token 长期有效，请保存在私有位置；之后请求带 Authorization: Bearer <token>。"}
 
@@ -1295,7 +1549,9 @@ def agent_doc_full(db, r):
 
 @route("GET", "/api/agent/me", auth="agent")
 def r_agent_me(req, body):
-    return {"connection_id": req.agent["id"], "name": req.agent["name"]}
+    with STORE.tx() as db:
+        todos = has_todo_scope(db, req.agent["id"])
+    return {"connection_id": req.agent["id"], "name": req.agent["name"], "todos": todos}
 
 
 @route("GET", "/api/agent/docs", auth="agent")
@@ -1304,7 +1560,7 @@ def r_agent_list(req, body):
         rows = db.execute("SELECT d.* FROM connection_docs cd JOIN docs d ON d.id=cd.doc_id "
                           "WHERE cd.connection_id=? AND d.deleted_at IS NULL ORDER BY d.kind='pad' DESC, d.position",
                           (req.agent["id"],)).fetchall()
-        return {"docs": [agent_doc_meta(db, r) for r in rows]}
+        return {"docs": [agent_doc_meta(db, r) for r in rows], "todos": has_todo_scope(db, req.agent["id"])}
 
 
 @route("POST", "/api/agent/docs", auth="agent")
@@ -1401,7 +1657,8 @@ def maintenance_once(store):
         db.execute("DELETE FROM shares WHERE used_at IS NULL AND expires_at < ?", (t - 86400,))
         old = [r["id"] for r in db.execute("SELECT id FROM docs WHERE kind='note' AND deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,))]
         purge_docs(db, old)
-        last = db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
+        db.execute("DELETE FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,))
+        last =db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
     day = bj_time(t, "%Y%m%d")
     if not last or last["v"] != day:
         backup_dir = os.path.join(DATA_DIR, "backups")

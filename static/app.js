@@ -498,6 +498,7 @@
     try {
       const me = await api('GET', '/api/me');
       App.imagesEnabled = !!me.images;
+      App.todoOpen = me.todo_open || 0;
     } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
     renderShell();
   }
@@ -508,7 +509,9 @@
     app.textContent = '';
     const tabs = h('div', { class: 'tabs' },
       h('button', { class: App.view === 'pad' ? 'on' : '', text: '速记', onclick: () => switchView('pad') }),
-      h('button', { class: App.view === 'notes' ? 'on' : '', text: '笔记', onclick: () => switchView('notes') }));
+      h('button', { class: App.view === 'notes' ? 'on' : '', text: '笔记', onclick: () => switchView('notes') }),
+      h('button', { class: App.view === 'todos' ? 'on' : '', onclick: () => switchView('todos') },
+        '提醒', h('span', { class: 'badge', text: App.todoOpen ? String(App.todoOpen) : '' })));
     const moreBtn = h('button', { class: 'icon-btn', text: '⋯', title: '更多' });
     moreBtn.addEventListener('click', () => menu(moreBtn, [
       { label: 'Agent 连接管理', action: openConnections },
@@ -523,7 +526,7 @@
       moreBtn);
     const main = h('div', { class: 'main', id: 'main' });
     app.append(h('div', { class: 'shell' }, top, main));
-    if (App.view === 'notes') renderNotes(); else renderPad();
+    if (App.view === 'notes') renderNotes(); else if (App.view === 'todos') renderTodos(); else renderPad();
   }
 
   async function switchView(v) {
@@ -1033,6 +1036,178 @@
     try { await api('POST', '/api/trash/purge', { all: true }); toast('已清空'); await refreshTree(); loadTrash(); $('#editor-pane').textContent = ''; } catch (e) { toast(e.message, true); }
   }
 
+  // ------------------------------------------------------------ todos
+  const Todo = { data: null, sig: '', editing: false, dragging: false, sortable: null };
+  const typing = (e) => e.isComposing || e.keyCode === 229;
+
+  function setTodoBadge(n) {
+    App.todoOpen = n;
+    const b = $('.tabs .badge'); if (b) b.textContent = n ? String(n) : '';
+  }
+
+  function renderTodos() {
+    const main = $('#main');
+    main.textContent = '';
+    App.ctl = null;
+    Todo.data = null; Todo.sig = ''; Todo.editing = false;
+    const input = h('input', { class: 'todo-input', type: 'text', placeholder: '添加待办，回车保存', maxlength: '500', enterkeyhint: 'done' });
+    const add = async () => {
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      try { await api('POST', '/api/todos', { text }); await loadTodos(true); }
+      catch (e) { if (!input.value) input.value = text; toast(e.message, true); }
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !typing(e)) { e.preventDefault(); add(); } });
+    const bar = h('div', { class: 'editor-bar' }, h('div', { class: 'status', text: '载入中…' }), h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', text: '已归档', title: '已归档和最近删除的待办', onclick: openTodoArchive }),
+      h('button', { class: 'icon-btn on', text: '分享给 Agent', onclick: () => openShare(['todos']) }));
+    main.append(h('div', { class: 'editor-wrap todo-view' }, bar,
+      h('div', { class: 'editor-scroll' }, h('div', { class: 'todo-inner' },
+        h('div', { class: 'todo-add' }, input, h('button', { class: 'btn btn-primary', text: '添加', onclick: add })),
+        h('div', { id: 'todo-lists' })))));
+    loadTodos(true).then(() => { if (window.innerWidth > 820) input.focus(); });
+  }
+
+  async function loadTodos(force) {
+    if (!$('#todo-lists')) return;
+    let d;
+    try { d = await api('GET', '/api/todos'); } catch (e) { if (force) toast('载入失败：' + e.message, true); return; }
+    setTodoBadge(d.open_count);
+    const sig = JSON.stringify(d);
+    if (!force && sig === Todo.sig) return;
+    if (!force && (Todo.editing || Todo.dragging)) return; // picked up on the next poll
+    Todo.sig = sig; Todo.data = d;
+    renderTodoLists();
+  }
+
+  function renderTodoLists() {
+    const box = $('#todo-lists');
+    if (!box || !Todo.data) return;
+    const d = Todo.data;
+    if (Todo.sortable) { Todo.sortable.destroy(); Todo.sortable = null; }
+    Todo.editing = false;
+    box.textContent = '';
+    const open = d.items.filter((t) => !t.done), done = d.items.filter((t) => t.done);
+    const st = $('.todo-view .status');
+    if (st) st.textContent = open.length ? open.length + ' 项待办' : '没有待办';
+    const ul = h('ul', { class: 'todo-list' }, open.map(todoItem));
+    if (open.length) box.append(ul);
+    else box.append(h('div', { class: 'empty', text: done.length ? '待办都完成了。' : '还没有待办。\n在上面输入一条，回车保存。' }));
+    if (done.length) {
+      box.append(
+        h('div', { class: 'todo-sec' }, h('span', { text: '已完成 ' + done.length }), h('div', { class: 'spacer' }),
+          h('button', { class: 'btn', text: '全部归档', onclick: archiveDoneTodos })),
+        h('ul', { class: 'todo-list' }, done.map(todoItem)));
+    }
+    if (d.archived_count || d.deleted_count) {
+      box.append(h('button', { class: 'todo-more', onclick: openTodoArchive,
+        text: '已归档 ' + d.archived_count + (d.deleted_count ? ' · 最近删除 ' + d.deleted_count : '') + ' ›' }));
+    }
+    if (open.length > 1 && window.Sortable) {
+      Todo.sortable = window.Sortable.create(ul, {
+        handle: '.grip', animation: 150, forceFallback: true, fallbackOnBody: true, fallbackTolerance: 3,
+        onStart: () => { Todo.dragging = true; },
+        onEnd: async () => {
+          Todo.dragging = false;
+          const ids = [...ul.children].map((li) => li.dataset.id);
+          if (ids.join() === open.map((t) => t.id).join()) return;
+          try { await api('POST', '/api/todos/reorder', { ids }); } catch (e) { toast(e.message, true); }
+          loadTodos(true);
+        },
+      });
+    }
+  }
+
+  function todoItem(t) {
+    const text = h('div', { class: 'todo-text', text: t.text, title: '点按修改' });
+    const meta = [];
+    if (t.done && t.done_at) meta.push('完成于 ' + fmtTime(t.done_at));
+    if (t.editor_is_agent) meta.push(t.editor_name);
+    const li = h('li', { class: 'todo' + (t.done ? ' is-done' : ''), dataset: { id: t.id } },
+      t.done ? null : h('span', { class: 'grip', title: '拖动排序', 'aria-hidden': 'true' }),
+      h('button', { class: 'todo-check', title: t.done ? '标记为未完成' : '完成', 'aria-label': t.done ? '标记为未完成' : '完成',
+        onclick: () => patchTodo(t.id, { done: !t.done }) }),
+      h('div', { class: 'todo-body' }, text, meta.length ? h('div', { class: 'todo-meta', text: meta.join(' · ') }) : null),
+      h('div', { class: 'todo-acts' },
+        t.done ? h('button', { class: 'icon-btn', text: '归档', onclick: () => patchTodo(t.id, { archived: true }) }) : null,
+        h('button', { class: 'icon-btn del', text: '删除', onclick: () => deleteTodo(t.id) })));
+    text.addEventListener('click', () => editTodo(t, text));
+    return li;
+  }
+
+  function editTodo(t, textEl) {
+    if (Todo.editing) return;
+    Todo.editing = true;
+    const inp = h('input', { class: 'todo-edit', type: 'text', value: t.text, maxlength: '500', enterkeyhint: 'done' });
+    textEl.replaceWith(inp);
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+    let ended = false;
+    const finish = async (save) => {
+      if (ended) return;
+      ended = true;
+      const v = inp.value.trim();
+      if (save && v && v !== t.text) {
+        try { await api('PATCH', '/api/todos/' + t.id, { text: v }); } catch (e) { toast(e.message, true); }
+      }
+      Todo.editing = false;
+      loadTodos(true);
+    };
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !typing(e)) { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') finish(false);
+    });
+    inp.addEventListener('blur', () => finish(true));
+  }
+
+  async function patchTodo(id, body) {
+    try { await api('PATCH', '/api/todos/' + id, body); } catch (e) { toast(e.message, true); }
+    await loadTodos(true);
+  }
+  async function deleteTodo(id) {
+    try { await api('DELETE', '/api/todos/' + id); toast('已删除，30 天内可在「已归档 › 最近删除」恢复'); } catch (e) { toast(e.message, true); }
+    await loadTodos(true);
+  }
+  async function archiveDoneTodos() {
+    try { const r = await api('POST', '/api/todos/archive-done'); toast('已归档 ' + r.archived + ' 项'); } catch (e) { toast(e.message, true); }
+    await loadTodos(true);
+  }
+
+  function openTodoArchive() {
+    let tab = 'archived';
+    const tabs = h('div', { class: 'tabs' });
+    const body = h('div');
+    modal('已归档的待办', h('div', {}, tabs, body));
+    const act = async (method, path, payload) => {
+      try { await api(method, path, payload); } catch (e) { toast(e.message, true); }
+      load(); loadTodos(true);
+    };
+    const load = async () => {
+      tabs.textContent = '';
+      for (const [k, label] of [['archived', '已归档'], ['deleted', '最近删除']]) {
+        tabs.append(h('button', { class: tab === k ? 'on' : '', text: label, onclick: () => { tab = k; load(); } }));
+      }
+      let r;
+      try { r = await api('GET', '/api/todos/' + tab); } catch (e) { body.textContent = '载入失败：' + e.message; return; }
+      body.textContent = '';
+      if (!r.items.length) {
+        body.append(h('div', { class: 'empty', text: tab === 'archived' ? '没有已归档的待办。' : '没有删除的待办。\n删除的待办在这里保留 30 天。' }));
+        return;
+      }
+      body.append(h('ul', { class: 'todo-list arch' }, r.items.map((t) => h('li', { class: 'todo is-done' },
+        h('div', { class: 'todo-body' }, h('div', { class: 'todo-text', text: t.text }),
+          h('div', { class: 'todo-meta', text: tab === 'archived'
+            ? '完成于 ' + fmtTime(t.done_at) + ' · 归档于 ' + fmtTime(t.archived_at)
+            : '删除于 ' + fmtTime(t.deleted_at) + (t.editor_is_agent ? ' · ' + t.editor_name : '') })),
+        h('div', { class: 'todo-acts' }, tab === 'archived'
+          ? [h('button', { class: 'btn', text: '移回清单', onclick: () => act('PATCH', '/api/todos/' + t.id, { archived: false }) }),
+            h('button', { class: 'btn btn-danger', text: '删除', onclick: () => act('DELETE', '/api/todos/' + t.id) })]
+          : h('button', { class: 'btn', text: '恢复', onclick: () => act('POST', '/api/todos/' + t.id + '/restore') }))))));
+    };
+    load();
+  }
+
   // ------------------------------------------------------------ share
   async function openShare(ids, opts = {}) {
     if (App.ctl) await App.ctl.flush();
@@ -1068,11 +1243,14 @@
     const m = modal('分享给 Agent', body, [foot]);
     if (opts.askPad && !ids.includes('pad')) {
       const cb = h('input', { type: 'checkbox' });
+      const cbTodo = h('input', { type: 'checkbox' });
       const titles = ids.map((id) => { const n = App.tree.notes.find((x) => x.id === id); return n ? (n.title || '无标题') : id; });
       body.append(h('div', { class: 'sec-title', text: '将分享 ' + ids.length + ' 份笔记' }),
         h('ul', { class: 'share-items' }, titles.map((t) => h('li', { text: t }))),
-        h('label', { class: 'check-line' }, cb, '同时分享「速记」'));
-      foot.append(h('button', { class: 'btn btn-primary', text: '生成分享码', onclick: () => generate(cb.checked ? ['pad', ...ids] : ids) }));
+        h('label', { class: 'check-line' }, cb, '同时分享「速记」'),
+        h('label', { class: 'check-line' }, cbTodo, '同时分享「提醒」（待办清单）'));
+      foot.append(h('button', { class: 'btn btn-primary', text: '生成分享码',
+        onclick: () => generate([...(cb.checked ? ['pad'] : []), ...(cbTodo.checked ? ['todos'] : []), ...ids]) }));
     } else generate(ids);
   }
 
@@ -1085,7 +1263,7 @@
       catch (e) { body.textContent = '载入失败：' + e.message; return; }
       body.textContent = ''; body.className = '';
       body.append(h('div', { class: 'sec-title', text: '已连接的 Agent（' + conns.connections.length + '）' }));
-      if (!conns.connections.length) body.append(h('div', { class: 'hint', style: { marginBottom: '16px' }, text: '还没有 Agent 连接。在速记或笔记里点「分享」生成分享码。' }));
+      if (!conns.connections.length) body.append(h('div', { class: 'hint', style: { marginBottom: '16px' }, text: '还没有 Agent 连接。在速记、笔记或提醒里点「分享」生成分享码。' }));
       for (const c of conns.connections) {
         body.append(h('div', { class: 'conn' },
           h('div', { class: 'row' }, h('span', { class: 'nm', text: c.name }),
@@ -1165,13 +1343,18 @@
   }
 
   // ------------------------------------------------------------ global events
-  setInterval(() => { if (document.visibilityState === 'visible' && App.ctl) App.ctl.poll(); }, 6000);
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (App.ctl) App.ctl.poll();
+    else if (App.view === 'todos') loadTodos(false);
+  }, 6000);
   setInterval(() => {
     if (document.visibilityState === 'visible' && App.view === 'notes' && !App.dragNote && !App.dragFolder && !App.select && $('#list-pane')) refreshTree();
   }, 30000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { if (App.ctl) App.ctl.flushBeacon(); }
     else if (App.ctl) { App.ctl.poll(); if (App.view === 'notes') refreshTree(); }
+    else if (App.view === 'todos') loadTodos(false);
   });
   window.addEventListener('pagehide', () => { if (App.ctl) App.ctl.flushBeacon(); });
   window.addEventListener('beforeunload', (e) => {
