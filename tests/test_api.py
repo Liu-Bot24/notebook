@@ -88,6 +88,8 @@ def main():
             except Exception:
                 time.sleep(0.1)
         run(base)
+        units()
+        structured(base, tmp, env)
         print("ALL PASSED")
     finally:
         proc.terminate()
@@ -306,6 +308,226 @@ def run(base):
     st, _, hdr = me.call("POST", "/api/logout")
     st, _, _ = me.call("GET", "/api/tree")
     check(st == 401, "logout ends session")
+
+
+def units():
+    print("todo units")
+    import datetime as dt
+    p = server.parse_date_text
+    ref = dt.date(2026, 11, 29)
+    r = p("11月30日（周一）交物业费", ref)
+    check(r == {"due_date": "2026-11-30", "due_time": None, "title": "交物业费", "review_note": None}, "parse date + weekday")
+    check(p("11月30日（周二）交物业费", ref).get("reason") == "星期和日期对不上", "weekday mismatch left alone")
+    r = p("1月3日 下午3点半 看牙", ref)
+    check(r["due_date"] == "2027-01-03" and r["due_time"] == "15:30" and r["title"] == "看牙", "year rolls forward, 下午3点半")
+    r = p("12月3日 3点开会", ref)
+    check(r["due_time"] is None and r["title"] == "3点开会" and r["review_note"], "ambiguous hour not set, flagged")
+    check(p("2026-12-05 19:00 聚餐", ref)["due_time"] == "19:00", "ISO date + 24h time")
+    check("相对日期" in p("明天买菜", ref)["reason"], "relative dates untouched")
+    check(p("11月30日和12月1日都要去", ref)["reason"] == "有不止一个日期", "two dates untouched")
+    check(p("提醒我11月30日交物业费", ref)["title"] == "提醒我 交物业费", "date in the middle")
+    rule = server.make_rule("MONTHLY", 1)
+    occ = list(server.occurrences(dt.date(2026, 1, 31), rule, dt.date(2026, 6, 30)))
+    check([d.isoformat() for d in occ] == ["2026-01-31", "2026-03-31", "2026-05-31"], "monthly on 31st skips short months (RFC 5545)")
+    rule = server.parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,MO")
+    check(server.rrule_text(rule) == "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE" and server.rule_label(rule) == "每2周的周一、三", "rrule normalised + label")
+    occ = list(server.occurrences(dt.date(2026, 12, 2), rule, dt.date(2026, 12, 31)))
+    check([d.isoformat() for d in occ] == ["2026-12-02", "2026-12-14", "2026-12-16", "2026-12-28", "2026-12-30"], "biweekly BYDAY expansion")
+    check(server.next_occurrence(dt.date(2026, 11, 1), server.make_rule("DAILY"), dt.date(2026, 11, 29)) == dt.date(2026, 11, 29), "missed days skipped")
+    line = server.ics_fold("SUMMARY:" + "交物业费" * 20)
+    check(all(len(x.encode()) <= 75 for x in line.split("\r\n")), "ics folding by octets")
+    check(server.ics_duration(-30) == "-PT30M" and server.ics_duration(540) == "PT9H" and server.ics_duration(-900) == "-PT15H", "ics durations")
+
+
+def structured(base, tmp, env):
+    import datetime as dt
+    import sqlite3
+    me = Client(base)
+    me.call("POST", "/api/login", {"username": "tester", "password": PASS})
+    today = server.bj_now().date()
+    tomorrow = today + dt.timedelta(days=1)
+
+    def T(d):
+        return d.isoformat()
+
+    print("structured todos")
+    st, a, _ = me.call("POST", "/api/todos", {"title": "开会", "notes": "带电脑\n第二行", "due_date": T(tomorrow),
+                                               "due_time": "15:00", "alert_minutes": 30, "source_text": "明天下午三点开会"})
+    check(st == 200 and a["due_at"] == T(tomorrow) + "T15:00:00+08:00" and a["remind_at"] == T(tomorrow) + "T14:30:00+08:00"
+          and not a["all_day"] and a["source"] == "web" and a["version"] == 1 and a["notes"] == "带电脑\n第二行", "create with date/time/alert")
+    st, b, _ = me.call("POST", "/api/todos", {"title": "交物业费", "due_date": T(tomorrow)})
+    check(b["all_day"] and b["alert_minutes"] == 0 and b["remind_at"] == T(tomorrow) + "T09:00:00+08:00", "all-day defaults to 09:00 reminder")
+    st, c, _ = me.call("POST", "/api/todos", {"title": "跑步", "due": "2026-12-01T07:00:00Z"})
+    check(c["due_date"] == "2026-12-01" and c["due_time"] == "15:00", "due ISO converted to Beijing")
+    for bad, why in (({"title": "x", "rrule": "FREQ=DAILY"}, "rrule without date"), ({"title": "x", "due_date": "2026-02-30"}, "invalid date"),
+                     ({"title": "x", "due_date": T(today), "rrule": "FREQ=HOURLY"}, "bad freq"),
+                     ({"title": "x", "due_date": T(today), "rrule": "FREQ=MONTHLY;BYDAY=MO"}, "BYDAY only weekly"),
+                     ({"title": "x", "due_time": "15:00"}, "time without date"), ({"title": "x", "alert_minutes": -5}, "negative alert")):
+        st, r, _ = me.call("POST", "/api/todos", bad)
+        check(st == 400, "rejects " + why)
+    tue = today + dt.timedelta(days=(1 - today.weekday()) % 7 + 7)
+    st, w, _ = me.call("POST", "/api/todos", {"title": "健身", "due_date": T(tue), "repeat": {"freq": "weekly", "byday": ["MO", "WE"]}})
+    check(w["due_date"] == T(tue + dt.timedelta(days=1)) and w["repeat_label"] == "每周一、三" and w["rrule"] == "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE", "weekly BYDAY aligns start")
+
+    print("legacy text API")
+    st, lg, _ = me.call("POST", "/api/todos", {"text": "11月30日（周一）交物业费"})
+    check(st == 200 and lg["text"] == lg["title"] == "11月30日（周一）交物业费" and lg["due_date"] is None, "text-only create unchanged")
+    st, lg2, _ = me.call("PATCH", "/api/todos/" + lg["id"], {"text": "改过的文字"})
+    check(st == 200 and lg2["title"] == "改过的文字" and lg2["version"] == 2, "text-only patch")
+    d5 = today + dt.timedelta(days=5)
+    wd = "一二三四五六日"[d5.weekday()]
+    txt = "%d月%d日（周%s）下午3点 看牙" % (d5.month, d5.day, wd)
+    st, pd, _ = me.call("POST", "/api/todos", {"text": txt, "parse_date": True, "source": "xiaoai"})
+    check(pd["title"] == "看牙" and pd["due_date"] == T(d5) and pd["due_time"] == "15:00" and pd["source_text"] == txt
+          and pd["source"] == "xiaoai", "parse_date splits text into fields")
+
+    print("version + recurrence")
+    st, r, _ = me.call("PATCH", "/api/todos/" + a["id"], {"title": "开周会", "version": 1})
+    check(st == 200 and r["version"] == 2, "patch with matching version")
+    st, r, _ = me.call("PATCH", "/api/todos/" + a["id"], {"title": "旧内容覆盖", "version": 1})
+    check(st == 409 and r["item"]["title"] == "开周会" and r["current_version"] == 2, "stale version → 409 with current item")
+    st, r, _ = me.call("DELETE", "/api/todos/" + a["id"], {"version": 1})
+    check(st == 409, "stale delete → 409")
+    st, d, _ = me.call("POST", "/api/todos", {"title": "吃药", "due_date": T(today - dt.timedelta(days=3)), "due_time": "08:00", "rrule": "FREQ=DAILY"})
+    st, r, _ = me.call("PATCH", "/api/todos/" + d["id"], {"done": True})
+    occ = r.get("completed_occurrence") or {}
+    check(st == 200 and not r["done"] and r["id"] == d["id"] and r["due_date"] == T(today)
+          and occ.get("done") and occ.get("series_id") == d["id"] and occ.get("due_date") == T(today - dt.timedelta(days=3)),
+          "recurring completion advances, records occurrence")
+    st, e, _ = me.call("POST", "/api/todos", {"title": "试用期", "due_date": T(today), "rrule": "FREQ=DAILY;UNTIL=" + today.strftime("%Y%m%d")})
+    st, r, _ = me.call("PATCH", "/api/todos/" + e["id"], {"done": True})
+    check(r["done"] and "completed_occurrence" not in r, "series past UNTIL completes for good")
+
+    print("batch + revert + history")
+    st, cur, _ = me.call("GET", "/api/todos/" + b["id"])
+    st, res, _ = me.call("POST", "/api/todos/batch", {"ops": [
+        {"op": "create", "title": "新建一条", "due_date": T(tomorrow), "ref": "n1"},
+        {"op": "update", "id": b["id"], "version": cur["version"], "title": "交物业费（12月）", "needs_review": True, "review_note": "金额未知"},
+        {"op": "update", "id": a["id"], "version": 1, "title": "不该写入"},
+        {"op": "delete", "id": lg["id"]},
+        {"op": "restore", "id": c["id"]},
+        {"op": "fly"}]})
+    stat = [x["status"] for x in res["results"]]
+    check(st == 200 and stat == [200, 200, 409, 200, 404, 400] and res["ok_count"] == 3 and res["results"][0]["ref"] == "n1", "batch per-op results")
+    st, a_now, _ = me.call("GET", "/api/todos/" + a["id"])
+    check(a_now["title"] == "开周会", "failed op left item untouched")
+    st, lst, _ = me.call("GET", "/api/todos")
+    check(lst["needs_review_count"] == 1, "needs_review counted")
+    st, hist, _ = me.call("GET", "/api/todos/%s/history" % b["id"])
+    check(hist["items"][0]["changes"]["title"] == {"from": "交物业费", "to": "交物业费（12月）"} and hist["items"][0]["group_id"] == res["group_id"],
+          "history keeps before/after")
+    st, rv, _ = me.call("POST", "/api/todos/revert", {"group_id": res["group_id"]})
+    check(st == 200 and all(x["ok"] for x in rv["results"]) and len(rv["results"]) == 3, "revert whole batch")
+    st, b2, _ = me.call("GET", "/api/todos/" + b["id"])
+    st, n1, _ = me.call("GET", "/api/todos/" + res["results"][0]["id"])
+    st, lg3, _ = me.call("GET", "/api/todos/" + lg["id"])
+    check(b2["title"] == "交物业费" and not b2["needs_review"] and n1["deleted"] and not lg3["deleted"], "revert restores old values, removes created, undeletes")
+    me.call("PATCH", "/api/todos/" + b["id"], {"notes": "人改的"})
+    st, rv2, _ = me.call("POST", "/api/todos/revert", {"group_id": rv["group_id"]})
+    by = {x["id"]: x for x in rv2["results"]}
+    check(by[b["id"]]["status"] == 409 and by[lg["id"]]["ok"], "revert refuses to clobber a later edit, reverts the rest")
+
+    print("external ids + agent")
+    me.call("PATCH", "/api/todos/" + b["id"], {"external_ids": {"feishu": "fs_1"}})
+    st, r, _ = me.call("PATCH", "/api/todos/" + b["id"], {"external_ids": {"other": "o"}})
+    check(r["external_ids"] == {"feishu": "fs_1", "other": "o"}, "external_ids merge")
+    st, lk, _ = me.call("GET", "/api/todos/lookup?system=feishu&external_id=fs_1")
+    check([x["id"] for x in lk["items"]] == [b["id"]], "lookup by external id")
+    st, r, _ = me.call("PATCH", "/api/todos/" + b["id"], {"external_ids": {"feishu": None}})
+    check(r["external_ids"] == {"other": "o"}, "external id removed with null")
+    anon = Client(base)
+    st, sh, _ = me.call("POST", "/api/shares", {"doc_ids": ["todos"]})
+    st, cn, _ = anon.call("POST", "/api/agent/connect", {"code": sh["code"], "agent_name": "Codex"})
+    ag = Client(base, bearer=cn["token"])
+    st, cur, _ = ag.call("GET", "/api/agent/todos/" + c["id"])
+    st, r, _ = ag.call("POST", "/api/agent/todos/batch", {"ops": [{"op": "update", "id": c["id"], "version": cur["version"], "title": "晨跑"}]})
+    check(r["ok_count"] == 1 and r["results"][0]["item"]["editor_name"] == "Codex", "agent batch update")
+    st, hh, _ = me.call("GET", "/api/todos/history?editor=agent")
+    check(hh["items"] and all(x["editor_is_agent"] for x in hh["items"]) and hh["items"][0]["todo_id"] == c["id"], "history filter by agent")
+    st, r, _ = ag.call("GET", "/api/todos/calendar")
+    check(st == 401, "calendar settings are human-only")
+
+    print("change feed")
+    st, f0, _ = me.call("GET", "/api/todos/changes?since=0")
+    cursor = f0["cursor"]
+    check(st == 200 and not f0["has_more"] and len(f0["items"]) >= 10, "full feed from 0")
+    st, page, _ = me.call("GET", "/api/todos/changes?since=0&limit=3")
+    check(len(page["items"]) == 3 and page["has_more"] and page["cursor"] == page["items"][-1]["seq"], "feed paginates")
+    me.call("PATCH", "/api/todos/" + c["id"], {"title": "夜跑"})
+    me.call("DELETE", "/api/todos/" + e["id"])
+    st, f1, _ = me.call("GET", "/api/todos/changes?since=%d" % cursor)
+    got = {x["id"]: x for x in f1["items"]}
+    check(set(got) == {c["id"], e["id"]} and got[e["id"]]["deleted"] and f1["cursor"] > cursor, "feed returns edits and tombstones")
+    st, f2, _ = me.call("GET", "/api/todos/changes?since=%d" % f1["cursor"])
+    check(f2["items"] == [] and f2["cursor"] == f1["cursor"], "feed empty at head")
+    db = sqlite3.connect(os.path.join(tmp, "notebook.db"))
+    db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_purged_seq', ?)", (str(cursor),))
+    db.commit()
+    st, r, _ = me.call("GET", "/api/todos/changes?since=%d" % (cursor - 1))
+    check(st == 410 and r["full_resync"], "stale cursor → 410 full_resync")
+    db.execute("DELETE FROM meta WHERE k='todo_purged_seq'")
+    db.commit()
+
+    print("due window")
+    q = "/api/todos/due?from=%sT14:00:00%%2B08:00&to=%sT15:00:00%%2B08:00" % (T(tomorrow), T(tomorrow))
+    st, du, _ = me.call("GET", q)
+    check(st == 200 and [x["todo_id"] for x in du["items"]] == [a["id"]] and du["items"][0]["remind_at"].endswith("T14:30:00+08:00"), "remind window")
+    st, du, _ = me.call("GET", "/api/todos/due?from=%s&to=%s" % (T(today), T(today + dt.timedelta(days=3))))
+    keys = [x["key"] for x in du["items"] if x["todo_id"] == d["id"]]
+    check(keys == ["%s@%s" % (d["id"], T(today + dt.timedelta(days=i))) for i in range(3)], "recurring item expands per occurrence")
+    me.call("PATCH", "/api/todos/" + b["id"], {"alert_minutes": None})
+    st, du, _ = me.call("GET", "/api/todos/due?from=%s&to=%s" % (T(tomorrow), T(tomorrow + dt.timedelta(days=1))))
+    st, dd, _ = me.call("GET", "/api/todos/due?field=due&from=%s&to=%s" % (T(tomorrow), T(tomorrow + dt.timedelta(days=1))))
+    check(b["id"] not in [x["todo_id"] for x in du["items"]] and b["id"] in [x["todo_id"] for x in dd["items"]], "no-alert items only in field=due")
+    st, r, _ = me.call("GET", "/api/todos/due?from=%s&to=%s" % (T(today), T(today + dt.timedelta(days=90))))
+    check(st == 400, "window limited to 62 days")
+
+    print("calendar feed")
+    st, ci, _ = me.call("GET", "/api/todos/calendar")
+    check(ci == {"enabled": False}, "calendar off by default")
+    st, ci, _ = me.call("POST", "/api/todos/calendar")
+    path = ci["url"][len(base):]
+    check(ci["enabled"] and ci["webcal"].startswith("webcal://"), "calendar url generated")
+    st, ics, hdr = anon.call("GET", path)
+    text = ics.decode("utf-8")
+    lines = text.split("\r\n")
+    check(st == 200 and hdr.get_content_type() == "text/calendar" and "no-store" in hdr.get("Cache-Control", ""), "ics served uncached")
+    check(text.startswith("BEGIN:VCALENDAR\r\n") and text.endswith("END:VCALENDAR\r\n") and all(len(x.encode()) <= 75 for x in lines), "ics framing and folding")
+    check("RRULE:FREQ=DAILY;INTERVAL=1" in text and "TRIGGER:-PT30M" in text and "DTSTART;TZID=Asia/Shanghai:" in text, "timed + recurring + alarm")
+    check("DTSTART;VALUE=DATE:" + tomorrow.strftime("%Y%m%d") in text and "带电脑\\n第二行" in text, "all-day + escaped notes")
+    check("SUMMARY:✓ 吃药" in text, "completed occurrence shown with ✓")
+    st, ci2, _ = me.call("POST", "/api/todos/calendar")
+    st, _, _ = anon.call("GET", path)
+    st2, _, _ = anon.call("GET", ci2["url"][len(base):])
+    check(st == 404 and st2 == 200, "reset invalidates old url")
+    me.call("DELETE", "/api/todos/calendar")
+    st, _, _ = anon.call("GET", ci2["url"][len(base):])
+    check(st == 404, "disabled feed 404")
+
+    print("date migration CLI")
+    mig = txt.replace(" 看牙", " 交房租")
+    st, lg, _ = me.call("POST", "/api/todos", {"text": mig})
+    st, amb, _ = me.call("POST", "/api/todos", {"text": "%d月%d日 3点开会" % (d5.month, d5.day)})
+    st, rel, _ = me.call("POST", "/api/todos", {"text": "明天买菜"})
+    db.close()
+
+    def cli(*a):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "server.py"), "todo-dates"] + list(a), env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+    out = cli()
+    st, x, _ = me.call("GET", "/api/todos/" + lg["id"])
+    check(out.returncode == 0 and "预览" in out.stdout and x["due_date"] is None, "dry run writes nothing")
+    out = cli("--apply")
+    st, x, _ = me.call("GET", "/api/todos/" + lg["id"])
+    st, y, _ = me.call("GET", "/api/todos/" + amb["id"])
+    st, z, _ = me.call("GET", "/api/todos/" + rel["id"])
+    check(x["title"] == "交房租" and x["due_date"] == T(d5) and x["due_time"] == "15:00" and x["source_text"] == mig, "migration splits fields")
+    check(y["due_date"] == T(d5) and y["due_time"] is None and y["needs_review"] and z["due_date"] is None and z["title"] == "明天买菜",
+          "ambiguous flagged, relative untouched")
+    gid = out.stdout.strip().split("--revert ")[-1].strip()
+    out = cli("--revert", gid)
+    st, x, _ = me.call("GET", "/api/todos/" + lg["id"])
+    check(out.returncode == 0 and x["due_date"] is None and x["title"] == mig, "migration revert restores text")
 
 
 def up_key(client):

@@ -9,6 +9,7 @@
   --accent-strong: #b57f0c;
   --accent-soft: #fbf1d9;
   --danger: #c8412f;
+  --danger-soft: #fbe7e3;
   --select: #fff4d6;
   --shadow: 0 10px 30px rgba(30, 25, 10, .12);
   --radius: 10px;
@@ -28,6 +29,7 @@
     --accent-strong: #f0bf55;
     --accent-soft: #3a3020;
     --danger: #ef6a58;
+    --danger-soft: #3d2420;
     --select: #3a3222;
     --shadow: 0 10px 30px rgba(0, 0, 0, .45);
     color-scheme: dark;
@@ -38,7 +40,7 @@ html, body, #app { height: 100%; margin: 0; }
 body { overflow: hidden; }
 [hidden] { display: none !important; }
 body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; -webkit-text-size-adjust: 100%; }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 .boot { padding: 40vh 0 0; text-align: center; color: var(--muted); }
 
@@ -107,6 +109,44 @@ button { cursor: pointer; }
 .todo-more:hover { background: var(--panel-2); color: var(--text); }
 .todo.sortable-ghost { opacity: .35; }
 .todo.sortable-chosen { background: var(--select); }
+.todo-opt-btn.on { border-color: var(--accent); color: var(--accent-strong); }
+.todo-opts { margin: 0 0 12px; padding: 10px 12px; background: var(--panel-2); border-radius: 10px; }
+.sched { display: flex; flex-direction: column; gap: 8px; }
+.sched-row, .sched-custom { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sched input[type=date], .sched input[type=time], .sched input[type=number], .sched select { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 5px 8px; font-size: 14px; min-height: 32px; }
+.sched input[type=number] { width: 64px; }
+.sched input:disabled, .sched select:disabled { opacity: .45; }
+.sched-lab { font-size: 13px; color: var(--muted); }
+.sched-custom { font-size: 14px; }
+.sched .wds { display: inline-flex; gap: 4px; }
+.sched .wd { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.chip-btn { padding: 4px 10px; font-size: 13px; }
+.todo-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 3px; }
+.chip { font-size: 12px; line-height: 19px; padding: 0 7px; border-radius: 10px; background: var(--panel-2); color: var(--muted); cursor: pointer; white-space: nowrap; }
+.chip.today { color: var(--accent-strong); background: var(--accent-soft); font-weight: 600; }
+.chip.over { color: var(--danger); background: var(--danger-soft); font-weight: 600; }
+.chip.review { color: var(--accent-strong); background: var(--accent-soft); }
+.todo-chips .todo-meta { margin-top: 0; }
+.todo-notes { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.todo.is-done .chip { opacity: .7; }
+.todo-sec.over { color: var(--danger); }
+.todo-list.by-date + .todo-sec { margin-top: 16px; }
+.todo-form label:not(.check-line):not(.wd) { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+.todo-form > label:first-child { margin-top: 0; }
+.todo-notes-input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); outline: none; resize: vertical; line-height: 1.5; }
+.todo-notes-input:focus { border-color: var(--accent); }
+.review-box { margin-top: 14px; padding: 8px 12px; background: var(--accent-soft); border-radius: 8px; }
+.review-box .check-line { margin: 2px 0; }
+.todo-form .hint { margin-top: 8px; }
+.todo-form .hint.src { color: var(--text); opacity: .8; }
+.todo-hist { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.todo-hist-head { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.todo-hist-row { display: flex; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.todo-hist-row .grow { flex: 1; min-width: 0; }
+.todo-hist-row .hint { margin-top: 2px; }
+.cal-url { margin: 14px 0 10px; }
+.cal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.cal-actions a.btn { text-decoration: none; color: inherit; }
 .modal .tabs { display: inline-flex; margin-bottom: 10px; }
 .modal .todo-list .todo { padding-left: 0; padding-right: 0; }
 @media (hover: none) { .todo-acts { opacity: 1; } }

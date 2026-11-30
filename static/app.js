@@ -1037,12 +1037,126 @@
   }
 
   // ------------------------------------------------------------ todos
-  const Todo = { data: null, sig: '', editing: false, dragging: false, sortable: null };
+  const Todo = { data: null, sig: '', editing: false, dragging: false, sortable: null, byDate: store.get('todoByDate', false) };
   const typing = (e) => e.isComposing || e.keyCode === 229;
+  const WD = '日一二三四五六';
+  const REPEATS = [
+    ['', '不重复'], ['FREQ=DAILY;INTERVAL=1', '每天'], ['FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR', '工作日'],
+    ['FREQ=WEEKLY;INTERVAL=1', '每周'], ['FREQ=WEEKLY;INTERVAL=2', '每两周'], ['FREQ=MONTHLY;INTERVAL=1', '每月'],
+    ['FREQ=YEARLY;INTERVAL=1', '每年'], ['custom', '自定义…'],
+  ];
+  const ALERTS_TIMED = [[null, '不提醒'], [0, '到时提醒'], [5, '提前 5 分钟'], [15, '提前 15 分钟'], [30, '提前 30 分钟'],
+    [60, '提前 1 小时'], [120, '提前 2 小时'], [1440, '提前 1 天']];
+  const ALERTS_DAY = [[null, '不提醒'], [0, '当天 9:00 提醒'], [1440, '前一天 9:00'], [2880, '前两天 9:00'], [10080, '前一周 9:00']];
+
+  function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function dayDiff(dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const n = new Date();
+    return Math.round((new Date(y, m - 1, d) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
+  }
+  function dateLabel(dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const diff = dayDiff(dateStr);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '明天';
+    if (diff === 2) return '后天';
+    if (diff === -1) return '昨天';
+    if (diff > 2 && diff < 7) return '周' + WD[new Date(y, m - 1, d).getDay()];
+    return (y === new Date().getFullYear() ? '' : y + '年') + m + '月' + d + '日';
+  }
+  function dueLabel(t) { return t.due_date ? dateLabel(t.due_date) + (t.due_time ? ' ' + t.due_time : '') : ''; }
+  function alertLabel(t) {
+    if (!t.due_date || t.alert_minutes == null) return '';
+    const list = t.due_time ? ALERTS_TIMED : ALERTS_DAY;
+    const hit = list.find(([v]) => v === t.alert_minutes);
+    return hit ? hit[1] : '提前 ' + t.alert_minutes + ' 分钟';
+  }
 
   function setTodoBadge(n) {
     App.todoOpen = n;
     const b = $('.tabs .badge'); if (b) b.textContent = n ? String(n) : '';
+  }
+
+  // Date / time / repeat / reminder controls, shared by the add panel and the editor.
+  function scheduleFields(init) {
+    const v = Object.assign({ due_date: null, due_time: null, rrule: null, alert_minutes: null }, init || {});
+    const date = h('input', { type: 'date', value: v.due_date || '', 'aria-label': '日期' });
+    const tm = h('input', { type: 'time', value: v.due_time || '', 'aria-label': '时间（留空为全天）' });
+    const rep = h('select', { 'aria-label': '重复' });
+    const alert = h('select', { 'aria-label': '提醒' });
+    const cust = h('div', { class: 'sched-custom' });
+    const n = h('input', { type: 'number', min: '1', max: '99', value: '1', 'aria-label': '间隔' });
+    const unit = h('select', { 'aria-label': '单位' }, ...[['DAILY', '天'], ['WEEKLY', '周'], ['MONTHLY', '个月'], ['YEARLY', '年']].map(([k, l]) => h('option', { value: k, text: l })));
+    const days = WD.split('').map((c, i) => h('label', { class: 'wd' }, h('input', { type: 'checkbox', value: ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][i] }), c));
+    const daysBox = h('span', { class: 'wds' }, ...days.slice(1), days[0]);
+    cust.append('每', n, unit, daysBox);
+    let custom = null; // rrule text that matches no preset
+    const fillRepeat = (rr) => {
+      rep.textContent = '';
+      const preset = REPEATS.some(([k]) => k === (rr || ''));
+      custom = preset ? null : rr;
+      for (const [k, l] of REPEATS) rep.append(h('option', { value: k, text: l }));
+      if (custom) {
+        rep.insertBefore(h('option', { value: '__cur', text: '当前：' + (init && init.repeat_label || custom) }), rep.options[REPEATS.length - 1]);
+        rep.value = '__cur';
+      } else rep.value = rr || '';
+    };
+    const fillAlert = (val) => {
+      alert.textContent = '';
+      const list = tm.value ? ALERTS_TIMED : ALERTS_DAY;
+      const opts = list.slice();
+      if (val != null && !opts.some(([x]) => x === val)) opts.push([val, '提前 ' + val + ' 分钟']);
+      for (const [x, l] of opts) alert.append(h('option', { value: x == null ? '' : String(x), text: l }));
+      alert.value = val == null ? '' : String(val);
+    };
+    const sync = () => {
+      const has = !!date.value;
+      tm.disabled = rep.disabled = alert.disabled = !has;
+      cust.hidden = rep.value !== 'custom' || !has;
+      daysBox.hidden = unit.value !== 'WEEKLY';
+      clear.hidden = !has;
+    };
+    const clear = h('button', { class: 'icon-btn', type: 'button', text: '清除', onclick: () => { date.value = ''; tm.value = ''; fillRepeat(null); fillAlert(null); sync(); } });
+    const quick = (off) => h('button', { class: 'btn chip-btn', type: 'button', text: off === 0 ? '今天' : '明天', onclick: () => setDate(ymd(new Date(Date.now() + off * 86400000))) });
+    const setDate = (s) => { const was = !!date.value; date.value = s; if (!was) fillAlert(0); sync(); };
+    date.addEventListener('change', () => { if (date.value && alert.value === '' && !v._alertTouched) fillAlert(0); sync(); });
+    tm.addEventListener('change', () => {
+      const cur = alert.value === '' ? null : Number(alert.value);
+      const list = tm.value ? ALERTS_TIMED : ALERTS_DAY;
+      fillAlert(cur === null || list.some(([x]) => x === cur) ? cur : 0); sync();
+    });
+    alert.addEventListener('change', () => { v._alertTouched = true; });
+    rep.addEventListener('change', () => {
+      if (rep.value === 'custom' && date.value) {
+        const wd = new Date(date.value + 'T00:00').getDay();
+        days.forEach((d, i) => { d.firstChild.checked = i === wd; });
+      }
+      sync();
+    });
+    unit.addEventListener('change', sync);
+    fillRepeat(v.rrule); fillAlert(v.alert_minutes);
+    const el = h('div', { class: 'sched' },
+      h('div', { class: 'sched-row' }, quick(0), quick(1), date, tm, clear),
+      h('div', { class: 'sched-row' }, h('span', { class: 'sched-lab', text: '重复' }), rep, h('span', { class: 'sched-lab', text: '提醒' }), alert),
+      cust);
+    sync();
+    return {
+      el,
+      get() {
+        if (!date.value) return { due_date: null };
+        let rrule = rep.value;
+        if (rrule === '__cur') rrule = custom;
+        else if (rrule === 'custom') {
+          rrule = 'FREQ=' + unit.value + ';INTERVAL=' + Math.max(1, Math.min(99, parseInt(n.value, 10) || 1));
+          const sel = days.filter((d) => d.firstChild.checked).map((d) => d.firstChild.value);
+          if (unit.value === 'WEEKLY' && sel.length) rrule += ';BYDAY=' + sel.join(',');
+        }
+        return { due_date: date.value, due_time: tm.value || null, rrule: rrule || null, alert_minutes: alert.value === '' ? null : Number(alert.value) };
+      },
+      reset() { date.value = ''; tm.value = ''; v._alertTouched = false; fillRepeat(null); fillAlert(null); sync(); },
+      hasDate() { return !!date.value; },
+    };
   }
 
   function renderTodos() {
@@ -1051,20 +1165,36 @@
     App.ctl = null;
     Todo.data = null; Todo.sig = ''; Todo.editing = false;
     const input = h('input', { class: 'todo-input', type: 'text', placeholder: '添加待办，回车保存', maxlength: '500', enterkeyhint: 'done' });
+    const sched = scheduleFields();
+    const opts = h('div', { class: 'todo-opts', hidden: true }, sched.el);
+    const optBtn = h('button', { class: 'btn todo-opt-btn', type: 'button', title: '日期、时间、重复', 'aria-label': '日期、时间、重复', text: '日期' });
+    optBtn.addEventListener('click', () => { opts.hidden = !opts.hidden; optBtn.classList.toggle('on', !opts.hidden); });
     const add = async () => {
       const text = input.value.trim();
       if (!text) return;
+      const body = Object.assign({ title: text }, opts.hidden ? {} : sched.get());
       input.value = '';
-      try { await api('POST', '/api/todos', { text }); await loadTodos(true); }
-      catch (e) { if (!input.value) input.value = text; toast(e.message, true); }
+      try {
+        await api('POST', '/api/todos', body);
+        sched.reset(); opts.hidden = true; optBtn.classList.remove('on');
+        await loadTodos(true);
+      } catch (e) { if (!input.value) input.value = text; toast(e.message, true); }
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !typing(e)) { e.preventDefault(); add(); } });
+    const sortBtn = h('button', { class: 'icon-btn' + (Todo.byDate ? ' on' : ''), text: '按日期', title: '按日期排列待办（关闭后恢复手动顺序）' });
+    sortBtn.addEventListener('click', () => {
+      Todo.byDate = !Todo.byDate; store.set('todoByDate', Todo.byDate);
+      sortBtn.classList.toggle('on', Todo.byDate); renderTodoLists();
+    });
     const bar = h('div', { class: 'editor-bar' }, h('div', { class: 'status', text: '载入中…' }), h('div', { class: 'spacer' }),
+      sortBtn,
+      h('button', { class: 'icon-btn', text: '日历', title: '订阅到 Apple 日历等', onclick: openCalendarFeed }),
       h('button', { class: 'icon-btn', text: '已归档', title: '已归档和最近删除的待办', onclick: openTodoArchive }),
       h('button', { class: 'icon-btn on', text: '分享给 Agent', onclick: () => openShare(['todos']) }));
     main.append(h('div', { class: 'editor-wrap todo-view' }, bar,
       h('div', { class: 'editor-scroll' }, h('div', { class: 'todo-inner' },
-        h('div', { class: 'todo-add' }, input, h('button', { class: 'btn btn-primary', text: '添加', onclick: add })),
+        h('div', { class: 'todo-add' }, input, optBtn, h('button', { class: 'btn btn-primary', text: '添加', onclick: add })),
+        opts,
         h('div', { id: 'todo-lists' })))));
     loadTodos(true).then(() => { if (window.innerWidth > 820) input.focus(); });
   }
@@ -1074,11 +1204,22 @@
     let d;
     try { d = await api('GET', '/api/todos'); } catch (e) { if (force) toast('载入失败：' + e.message, true); return; }
     setTodoBadge(d.open_count);
+    delete d.now;
     const sig = JSON.stringify(d);
     if (!force && sig === Todo.sig) return;
     if (!force && (Todo.editing || Todo.dragging)) return; // picked up on the next poll
     Todo.sig = sig; Todo.data = d;
     renderTodoLists();
+  }
+
+  function dateBucket(t) {
+    if (!t.due_date) return ['none', '无日期'];
+    if (t.overdue) return ['over', '已过期'];
+    const diff = dayDiff(t.due_date);
+    if (diff <= 0) return ['today', '今天'];
+    if (diff === 1) return ['tomorrow', '明天'];
+    if (diff < 7) return ['week', '未来 7 天'];
+    return ['later', '以后'];
   }
 
   function renderTodoLists() {
@@ -1088,12 +1229,30 @@
     if (Todo.sortable) { Todo.sortable.destroy(); Todo.sortable = null; }
     Todo.editing = false;
     box.textContent = '';
-    const open = d.items.filter((t) => !t.done), done = d.items.filter((t) => t.done);
+    let open = d.items.filter((t) => !t.done);
+    const done = d.items.filter((t) => t.done);
     const st = $('.todo-view .status');
-    if (st) st.textContent = open.length ? open.length + ' 项待办' : '没有待办';
-    const ul = h('ul', { class: 'todo-list' }, open.map(todoItem));
-    if (open.length) box.append(ul);
-    else box.append(h('div', { class: 'empty', text: done.length ? '待办都完成了。' : '还没有待办。\n在上面输入一条，回车保存。' }));
+    if (st) st.textContent = open.length ? open.length + ' 项待办' + (d.needs_review_count ? ' · ' + d.needs_review_count + ' 项待确认' : '') : '没有待办';
+    let ul = null;
+    if (!open.length) box.append(h('div', { class: 'empty', text: done.length ? '待办都完成了。' : '还没有待办。\n在上面输入一条，回车保存。' }));
+    else if (Todo.byDate) {
+      const key = (t) => t.due_at ? t.due_at : '9999';
+      open = open.slice().sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : a.position - b.position);
+      let cur = null, list = null;
+      for (const t of open) {
+        const [k, label] = dateBucket(t);
+        if (k !== cur) {
+          cur = k;
+          box.append(h('div', { class: 'todo-sec' + (k === 'over' ? ' over' : ''), text: label }));
+          list = h('ul', { class: 'todo-list by-date' });
+          box.append(list);
+        }
+        list.append(todoItem(t));
+      }
+    } else {
+      ul = h('ul', { class: 'todo-list' }, open.map(todoItem));
+      box.append(ul);
+    }
     if (done.length) {
       box.append(
         h('div', { class: 'todo-sec' }, h('span', { text: '已完成 ' + done.length }), h('div', { class: 'spacer' }),
@@ -1104,7 +1263,7 @@
       box.append(h('button', { class: 'todo-more', onclick: openTodoArchive,
         text: '已归档 ' + d.archived_count + (d.deleted_count ? ' · 最近删除 ' + d.deleted_count : '') + ' ›' }));
     }
-    if (open.length > 1 && window.Sortable) {
+    if (ul && open.length > 1 && window.Sortable) {
       Todo.sortable = window.Sortable.create(ul, {
         handle: '.grip', animation: 150, forceFallback: true, fallbackOnBody: true, fallbackTolerance: 3,
         onStart: () => { Todo.dragging = true; },
@@ -1120,16 +1279,29 @@
   }
 
   function todoItem(t) {
-    const text = h('div', { class: 'todo-text', text: t.text, title: '点按修改' });
+    const text = h('div', { class: 'todo-text', text: t.title, title: '点按修改' });
+    const chips = [];
+    if (t.due_date) {
+      const cls = t.done ? '' : t.overdue ? ' over' : dayDiff(t.due_date) === 0 ? ' today' : '';
+      chips.push(h('span', { class: 'chip' + cls, text: dueLabel(t), title: dueLabel(t) + ' · ' + (alertLabel(t) || '不提醒') }));
+    }
+    if (t.repeat_label && !t.done) chips.push(h('span', { class: 'chip', text: '↻ ' + t.repeat_label }));
+    if (t.needs_review && !t.done) chips.push(h('span', { class: 'chip review', text: '待确认', title: '待确认' + (t.review_note ? '：' + t.review_note : '') }));
     const meta = [];
     if (t.done && t.done_at) meta.push('完成于 ' + fmtTime(t.done_at));
     if (t.editor_is_agent) meta.push(t.editor_name);
+    const chipRow = chips.length || meta.length ? h('div', { class: 'todo-chips' }, chips, meta.length ? h('span', { class: 'todo-meta', text: meta.join(' · ') }) : null) : null;
+    if (chipRow) chipRow.addEventListener('click', (e) => { if (e.target.classList.contains('chip')) openTodoEditor(t); });
+    const notes = t.notes ? h('div', { class: 'todo-notes', text: t.notes.split('\n')[0] }) : null;
+    if (notes) notes.addEventListener('click', () => openTodoEditor(t));
+    const draggable = !t.done && !Todo.byDate;
     const li = h('li', { class: 'todo' + (t.done ? ' is-done' : ''), dataset: { id: t.id } },
-      t.done ? null : h('span', { class: 'grip', title: '拖动排序', 'aria-hidden': 'true' }),
+      draggable ? h('span', { class: 'grip', title: '拖动排序', 'aria-hidden': 'true' }) : null,
       h('button', { class: 'todo-check', title: t.done ? '标记为未完成' : '完成', 'aria-label': t.done ? '标记为未完成' : '完成',
-        onclick: () => patchTodo(t.id, { done: !t.done }) }),
-      h('div', { class: 'todo-body' }, text, meta.length ? h('div', { class: 'todo-meta', text: meta.join(' · ') }) : null),
+        onclick: () => completeTodo(t) }),
+      h('div', { class: 'todo-body' }, text, notes, chipRow),
       h('div', { class: 'todo-acts' },
+        h('button', { class: 'icon-btn', text: '编辑', onclick: () => openTodoEditor(t) }),
         t.done ? h('button', { class: 'icon-btn', text: '归档', onclick: () => patchTodo(t.id, { archived: true }) }) : null,
         h('button', { class: 'icon-btn del', text: '删除', onclick: () => deleteTodo(t.id) })));
     text.addEventListener('click', () => editTodo(t, text));
@@ -1139,7 +1311,7 @@
   function editTodo(t, textEl) {
     if (Todo.editing) return;
     Todo.editing = true;
-    const inp = h('input', { class: 'todo-edit', type: 'text', value: t.text, maxlength: '500', enterkeyhint: 'done' });
+    const inp = h('input', { class: 'todo-edit', type: 'text', value: t.title, maxlength: '500', enterkeyhint: 'done' });
     textEl.replaceWith(inp);
     inp.focus();
     inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -1148,8 +1320,8 @@
       if (ended) return;
       ended = true;
       const v = inp.value.trim();
-      if (save && v && v !== t.text) {
-        try { await api('PATCH', '/api/todos/' + t.id, { text: v }); } catch (e) { toast(e.message, true); }
+      if (save && v && v !== t.title) {
+        try { await api('PATCH', '/api/todos/' + t.id, { title: v, version: t.version }); } catch (e) { conflictToast(e); }
       }
       Todo.editing = false;
       loadTodos(true);
@@ -1161,6 +1333,18 @@
     inp.addEventListener('blur', () => finish(true));
   }
 
+  function conflictToast(e) {
+    if (e.status === 409 && e.data && e.data.item) toast('这条待办刚被「' + (e.data.item.editor_name || '其他人') + '」改过，已载入最新内容，请再改一次', true);
+    else toast(e.message, true);
+  }
+
+  async function completeTodo(t) {
+    try {
+      const r = await api('PATCH', '/api/todos/' + t.id, { done: !t.done });
+      if (r.completed_occurrence) toast('已完成这一次，下次：' + dueLabel(r));
+    } catch (e) { toast(e.message, true); }
+    await loadTodos(true);
+  }
   async function patchTodo(id, body) {
     try { await api('PATCH', '/api/todos/' + id, body); } catch (e) { toast(e.message, true); }
     await loadTodos(true);
@@ -1172,6 +1356,118 @@
   async function archiveDoneTodos() {
     try { const r = await api('POST', '/api/todos/archive-done'); toast('已归档 ' + r.archived + ' 项'); } catch (e) { toast(e.message, true); }
     await loadTodos(true);
+  }
+
+  const ACTION_LABEL = { create: '新建', update: '修改', complete: '完成', repeat: '完成一次', occurrence: '完成记录', reopen: '取消完成',
+    archive: '归档', delete: '删除', restore: '恢复', revert: '撤销', migrate: '拆出日期' };
+  const FIELD_LABEL = { title: '标题', notes: '备注', due_date: '日期', due_time: '时间', rrule: '重复', alert_minutes: '提醒',
+    needs_review: '待确认', review_note: '待确认说明', external_ids: '外部关联', source: '来源', source_text: '原话',
+    done_at: '完成', archived_at: '归档', deleted_at: '删除', series_id: '所属重复事项' };
+
+  function openTodoEditor(t) {
+    const title = h('input', { type: 'text', value: t.title, maxlength: '500' });
+    const notes = h('textarea', { class: 'todo-notes-input', rows: '3', placeholder: '备注（可选）', maxlength: '5000', value: t.notes || '' });
+    const sched = scheduleFields(t);
+    const review = h('input', { type: 'checkbox' }); review.checked = !!t.needs_review;
+    const src = [];
+    if (t.source && t.source !== 'web') src.push('来源：' + ({ xiaoai: '小爱音箱', agent: 'Agent', feishu: '飞书', codex: 'Codex' }[t.source] || t.source));
+    if (t.created_by) src.push('由 ' + t.created_by + ' 创建于 ' + fmtTime(t.created_at));
+    const hist = h('div', { class: 'todo-hist', hidden: true });
+    const body = h('div', { class: 'todo-form' },
+      h('label', { text: '标题' }), title,
+      h('label', { text: '备注' }), notes,
+      h('label', { text: '日期与提醒' }), sched.el,
+      t.needs_review || t.review_note ? h('div', { class: 'review-box' },
+        h('label', { class: 'check-line' }, review, '待确认'),
+        t.review_note ? h('div', { class: 'hint', text: t.review_note }) : null) : null,
+      t.source_text ? h('div', { class: 'hint src', text: '原话：“' + t.source_text + '”' }) : null,
+      src.length ? h('div', { class: 'hint', text: src.join(' · ') }) : null,
+      hist);
+    const loadHist = async () => {
+      hist.textContent = '载入中…';
+      let r;
+      try { r = await api('GET', '/api/todos/' + t.id + '/history'); } catch (e) { hist.textContent = '载入失败：' + e.message; return; }
+      hist.textContent = '';
+      if (!r.items.length) { hist.append(h('div', { class: 'hint', text: '没有修改记录。' })); return; }
+      hist.append(h('div', { class: 'todo-hist-head', text: '修改记录' }));
+      const latest = r.items[0].version_after;
+      for (const e of r.items) {
+        const fields = Object.keys(e.changes).map((k) => FIELD_LABEL[k] || k).join('、');
+        // only the newest change can be undone without overwriting later edits
+        const canUndo = e.version_after === latest && !['revert', 'occurrence', 'create'].includes(e.action);
+        hist.append(h('div', { class: 'todo-hist-row' },
+          h('div', { class: 'grow' }, h('div', { text: fmtTime(e.at) + ' · ' + (e.editor_name || '') + ' ' + (ACTION_LABEL[e.action] || e.action) }),
+            fields && e.action !== 'create' ? h('div', { class: 'hint', text: fields }) : null),
+          canUndo ? h('button', { class: 'btn', text: '撤销', onclick: async () => {
+            try {
+              const rv = await api('POST', '/api/todos/revert', { group_id: e.group_id });
+              const bad = rv.results.filter((x) => !x.ok);
+              toast(bad.length ? bad[0].error : '已撤销', !!bad.length);
+            } catch (err) { toast(err.message, true); }
+            m.close(); loadTodos(true);
+          } }) : null));
+      }
+    };
+    const save = async () => {
+      const v = title.value.trim();
+      if (!v) { toast('标题不能为空', true); return; }
+      const s = sched.get();
+      const patch = { version: t.version };
+      if (v !== t.title) patch.title = v;
+      if (notes.value.trim() !== (t.notes || '')) patch.notes = notes.value;
+      if (s.due_date !== t.due_date) patch.due_date = s.due_date;
+      if (s.due_date) {
+        if (s.due_time !== t.due_time) patch.due_time = s.due_time;
+        if ((s.rrule || null) !== (t.rrule || null)) patch.rrule = s.rrule;
+        if (s.alert_minutes !== t.alert_minutes) patch.alert_minutes = s.alert_minutes;
+      }
+      if (review.checked !== !!t.needs_review) patch.needs_review = review.checked;
+      if (Object.keys(patch).length === 1) { m.close(); return; }
+      try {
+        await api('PATCH', '/api/todos/' + t.id, patch);
+        m.close(); loadTodos(true);
+      } catch (e) {
+        conflictToast(e);
+        if (e.status === 409 && e.data && e.data.item) { m.close(); loadTodos(true); openTodoEditor(e.data.item); }
+      }
+    };
+    title.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !typing(e)) { e.preventDefault(); save(); } });
+    const m = modal('编辑待办', body, [
+      h('button', { class: 'btn', text: '修改记录', onclick: () => { hist.hidden = !hist.hidden; if (!hist.hidden) loadHist(); } }),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+      h('button', { class: 'btn btn-primary', text: '保存', onclick: save }),
+    ]);
+  }
+
+  async function openCalendarFeed() {
+    const body = h('div');
+    const m = modal('订阅到日历', body);
+    const render = (info) => {
+      body.textContent = '';
+      body.append(h('div', { class: 'hint', text: '把有日期的待办以只读日历的形式订阅到 Apple 日历（iPhone、iPad、Mac）或其他支持订阅的日历；包含提醒和重复。日历里的改动不会同步回记事本。' }));
+      if (!info.enabled) {
+        body.append(h('div', { class: 'cal-actions' }, h('button', { class: 'btn btn-primary', text: '生成订阅地址', onclick: () => act('POST') })));
+        return;
+      }
+      const url = h('input', { type: 'text', readonly: true, value: info.url });
+      url.addEventListener('focus', () => url.select());
+      body.append(
+        h('div', { class: 'cal-url' }, url),
+        h('div', { class: 'cal-actions' },
+          h('button', { class: 'btn btn-primary', text: '复制地址', onclick: async () => toast(await copyText(info.url) ? '已复制' : '请手动复制', false) }),
+          h('a', { class: 'btn', href: info.webcal, text: '在本机日历中打开' })),
+        h('div', { class: 'hint', text: 'iPhone：设置 › 日历 › 账户 › 添加账户 › 其他 › 添加已订阅的日历，粘贴地址。Mac：日历 › 文件 › 新建日历订阅。' }),
+        h('div', { class: 'hint', text: '地址就是访问凭证，请不要公开。泄露后点「重置地址」，旧地址立即失效。' }),
+        h('div', { class: 'cal-actions' },
+          h('button', { class: 'btn', text: '重置地址', onclick: async () => { if (await confirmBox('重置订阅地址', '旧地址会立即失效，已订阅的设备需要用新地址重新订阅。', '重置')) act('POST'); } }),
+          h('button', { class: 'btn btn-danger', text: '停用订阅', onclick: async () => { if (await confirmBox('停用日历订阅', '订阅地址会失效，已订阅的日历将不再更新。', '停用', true)) act('DELETE'); } })));
+    };
+    const act = async (method) => {
+      try { render(await api(method, '/api/todos/calendar')); } catch (e) { toast(e.message, true); }
+    };
+    try { render(await api('GET', '/api/todos/calendar')); } catch (e) { body.textContent = '载入失败：' + e.message; }
+    return m;
   }
 
   function openTodoArchive() {
@@ -1196,10 +1492,10 @@
         return;
       }
       body.append(h('ul', { class: 'todo-list arch' }, r.items.map((t) => h('li', { class: 'todo is-done' },
-        h('div', { class: 'todo-body' }, h('div', { class: 'todo-text', text: t.text }),
-          h('div', { class: 'todo-meta', text: tab === 'archived'
+        h('div', { class: 'todo-body' }, h('div', { class: 'todo-text', text: t.title }),
+          h('div', { class: 'todo-meta', text: (t.due_date ? dueLabel(t) + ' · ' : '') + (tab === 'archived'
             ? '完成于 ' + fmtTime(t.done_at) + ' · 归档于 ' + fmtTime(t.archived_at)
-            : '删除于 ' + fmtTime(t.deleted_at) + (t.editor_is_agent ? ' · ' + t.editor_name : '') })),
+            : '删除于 ' + fmtTime(t.deleted_at) + (t.editor_is_agent ? ' · ' + t.editor_name : '')) })),
         h('div', { class: 'todo-acts' }, tab === 'archived'
           ? [h('button', { class: 'btn', text: '移回清单', onclick: () => act('PATCH', '/api/todos/' + t.id, { archived: false }) }),
             h('button', { class: 'btn btn-danger', text: '删除', onclick: () => act('DELETE', '/api/todos/' + t.id) })]

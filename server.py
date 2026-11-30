@@ -98,10 +98,24 @@ CREATE TABLE IF NOT EXISTS todos(
   created_at REAL NOT NULL, updated_at REAL NOT NULL, done_at REAL, archived_at REAL, deleted_at REAL,
   creator_name TEXT, editor TEXT, editor_name TEXT);
 CREATE INDEX IF NOT EXISTS todos_state ON todos(deleted_at, archived_at, position);
+CREATE TABLE IF NOT EXISTS todo_history(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, todo_id TEXT NOT NULL, at REAL NOT NULL, action TEXT NOT NULL,
+  editor TEXT, editor_name TEXT, version_before INTEGER, version_after INTEGER,
+  before TEXT, after TEXT, group_id TEXT);
+CREATE INDEX IF NOT EXISTS todo_history_todo ON todo_history(todo_id, id);
+CREATE INDEX IF NOT EXISTS todo_history_group ON todo_history(group_id);
 CREATE TABLE IF NOT EXISTS images(
   key TEXT PRIMARY KEY, created_at REAL NOT NULL, mime TEXT, size INTEGER, uploader TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
+
+# columns added to todos after the first release (applied in place by Store.migrate_todos)
+TODO_COLUMNS = (
+    ("notes", "TEXT NOT NULL DEFAULT ''"), ("due_date", "TEXT"), ("due_time", "TEXT"), ("rrule", "TEXT"),
+    ("alert_minutes", "INTEGER"), ("version", "INTEGER NOT NULL DEFAULT 1"), ("seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("source", "TEXT"), ("source_text", "TEXT"), ("needs_review", "INTEGER NOT NULL DEFAULT 0"),
+    ("review_note", "TEXT"), ("external_ids", "TEXT NOT NULL DEFAULT '{}'"), ("series_id", "TEXT"),
+)
 
 
 class ApiError(Exception):
@@ -299,11 +313,33 @@ class Store:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(SCHEMA)
+            self.migrate_todos()
             if not self.conn.execute("SELECT 1 FROM docs WHERE id=?", (PAD_ID,)).fetchone():
                 t = now()
                 self.conn.execute(
                     "INSERT INTO docs(id, kind, title, content, rev, position, created_at, updated_at) "
                     "VALUES(?, 'pad', '速记', '', 0, 0, ?, ?)", (PAD_ID, t, t))
+
+    def migrate_todos(self):
+        c = self.conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            have = {r[1] for r in c.execute("PRAGMA table_info(todos)")}
+            for name, decl in TODO_COLUMNS:
+                if name not in have:
+                    c.execute("ALTER TABLE todos ADD COLUMN %s %s" % (name, decl))
+            c.execute("CREATE INDEX IF NOT EXISTS todos_seq ON todos(seq)")
+            if "seq" not in have:  # give existing rows a place in the change feed
+                r = c.execute("SELECT v FROM meta WHERE k='todo_seq'").fetchone()
+                n = int(r[0]) if r else 0
+                for (tid,) in c.execute("SELECT id FROM todos ORDER BY updated_at, id").fetchall():
+                    n += 1
+                    c.execute("UPDATE todos SET seq=? WHERE id=?", (n, tid))
+                c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_seq', ?)", (str(n),))
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        c.execute("COMMIT")
 
     @contextlib.contextmanager
     def tx(self):
@@ -570,15 +606,16 @@ def share_text(code, expires_at, docs):
                   "PUT /api/agent/docs/<id> 改写（带 base_rev）；POST /api/agent/docs/<id>/append 追加；"
                   "GET /api/agent/docs/<id>/versions 查看历史版本，POST .../versions/<vid>/restore 恢复。\n")
     if has_todos:
-        usage += ("   提醒：GET %(u)s/api/agent/todos 列出待办；POST /api/agent/todos 新建；"
-                  "PATCH /api/agent/todos/<id> 改文字、完成（done）或归档（archived）；"
-                  "DELETE /api/agent/todos/<id> 删除（30 天内可恢复）。\n")
+        usage += ("   提醒：GET %(u)s/api/agent/todos 列出待办；POST /api/agent/todos 新建（可带日期、时间、重复、提前提醒）；"
+                  "PATCH /api/agent/todos/<id> 修改、完成（done）或归档（archived）；"
+                  "DELETE /api/agent/todos/<id> 删除（30 天内可恢复）；POST /api/agent/todos/batch 批量修改。\n")
     notes = ""
     if has_docs:
         notes += ("笔记内容是纯文本，图片以 ![图片](nbimg:<key>) 的形式嵌在正文里，改写时请原样保留这些标记。"
                   "你改动时服务器会自动保留备份（每份最多 30 个），我也可以随时在网页上恢复。")
     if has_todos:
-        notes += "待办是一条一条的事项，可以新建、修改、完成、归档和删除；删除的待办 30 天内可以恢复。"
+        notes += ("待办是一条一条的事项，有标题、备注、日期、时间、重复和提前提醒，可以新建、修改、完成、归档和删除；"
+                  "删除的待办 30 天内可以恢复，每次修改都留有记录、可以撤销。写入时请带上读到的 version，避免覆盖别人刚改的内容。")
     u = PUBLIC_URL
     usage = usage % {"u": u}
     return (
@@ -643,22 +680,78 @@ POST %(u)s/api/agent/connect
 
 分享内容里有「提醒」（id 为 `todos`）时，可以操作用户的待办清单。没有分享提醒的连接调用这些接口会得到 403；`GET /api/agent/me` 的 `todos` 字段说明本连接是否可以访问。
 
-每条待办：`{"id", "text", "done", "done_at", "archived", "archived_at", "position", "created_at", "updated_at", "created_by", "editor_name"}`。
-状态只有三种：待办（`done=false`）、已完成（`done=true, archived=false`）、已归档（`done=true, archived=true`）。只有已完成的待办可以归档。
+时区固定为 Asia/Shanghai（UTC+8，无夏令时）。`created_at`、`updated_at`、`done_at` 等是 Unix 秒；`due_at`、`remind_at` 是带 `+08:00` 的 ISO 8601。
+
+### 3.1 字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 稳定 id（16 位十六进制），重复事项推进后也不变 |
+| `title` | 标题：一句话说清要做的事。日期、时间、重复不要写进标题，写进下面的字段。旧字段 `text` 是同一个值，读写都可以用 |
+| `notes` | 备注，多行纯文本，最多 %(max_notes)d 字 |
+| `due_date` | 日期 `YYYY-MM-DD`；`null` 表示没有日期 |
+| `due_time` | 时间 `HH:MM`（24 小时制）；`null` 且有日期 = 全天 |
+| `all_day`、`due_at` | 只读：是否全天；到期时刻（全天事项为当天 00:00） |
+| `alert_minutes` | 提前多少分钟提醒；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 09:00 为基准（`0` = 当天 9 点，`1440` = 前一天 9 点）。新设日期时不传这个字段，默认 `0` |
+| `remind_at` | 只读：提醒时刻（由上面几项算出；不提醒为 `null`） |
+| `rrule` | 重复规则，RRULE 子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n[;BYDAY=MO,WE][;UNTIL=YYYYMMDD]`，BYDAY 只用于每周。也可以写成 `repeat: {"freq": "weekly", "interval": 2, "byday": ["MO"], "until": "2027-06-30"}`，或直接写 `"monthly"`。需要先有日期 |
+| `repeat`、`repeat_label` | 只读：解析后的规则，和中文描述（如「每2周的周一」） |
+| `overdue` | 只读：未完成且已过期 |
+| `done`、`archived`、`deleted` | 状态：待办 / 已完成 / 已归档（只有已完成可归档）/ 已删除（30 天内可恢复） |
+| `series_id` | 重复事项完成一次时生成的「已完成记录」指向原事项的 id |
+| `source` | 来源，短字符串：`web`（网页）、`agent`（默认）、`xiaoai`、`feishu`、`codex` 等，由写入方填写 |
+| `source_text` | 原话：语音识别文字或用户原始输入，记录事项是怎么来的。建立后不要改写 |
+| `needs_review`、`review_note` | 待确认：解析没把握时设为 `true` 并在 `review_note` 写明哪里不确定（如「“周五”是本周还是下周」）；网页会标出来请用户确认 |
+| `external_ids` | 外部系统的 id，如 `{"feishu": "..."}`。写入时按键合并，值为 `null` 删除该键 |
+| `version` | 每次修改加 1，用于冲突检测 |
+| `seq` | 变更序号（见 3.4） |
+
+### 3.2 接口
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| GET | /api/agent/todos | 当前清单：`items` 里先是待办（按用户排的顺序），再是已完成（最近完成的在前），另有各状态计数 |
-| GET | /api/agent/todos/archived | 已归档的待办（最近归档的在前） |
-| GET | /api/agent/todos/deleted | 最近删除的待办（保留 30 天） |
-| POST | /api/agent/todos | 新建：`{"text": "..."}`，或一次多条 `{"items": ["...", "..."]}`；新待办排在最前，多条时保持给出的顺序 |
-| PATCH | /api/agent/todos/<id> | 修改：`{"text"?: "...", "done"?: true, "archived"?: true}`，省略的字段不变；`done=false` 会同时取消归档 |
-| DELETE | /api/agent/todos/<id> | 删除（移到最近删除，30 天内可恢复） |
+| GET | /api/agent/todos | 当前清单：先是待办（按用户排的顺序；`?sort=due` 按日期），再是已完成（最近完成的在前），另有各状态计数 |
+| GET | /api/agent/todos/<id> | 读取一条（包括已删除的） |
+| GET | /api/agent/todos/archived | 已归档的（最近归档的在前） |
+| GET | /api/agent/todos/deleted | 最近删除的（保留 30 天） |
+| POST | /api/agent/todos | 新建：`{"title": "...", "due_date"?: ..., ...}`，或一次多条 `{"items": [{...}, "纯文字", ...]}`。新待办排在最前。只传文字时可加 `"parse_date": true`，让服务器把文字里明确的日期（如「11月30日（周一）下午3点」）拆进字段，拿不准的不拆 |
+| PATCH | /api/agent/todos/<id> | 修改：只传要改的字段，外加 `done`、`archived`；建议带 `version` |
+| DELETE | /api/agent/todos/<id> | 删除（30 天内可恢复）；可带 `{"version": n}` |
 | POST | /api/agent/todos/<id>/restore | 从最近删除中恢复 |
-| POST | /api/agent/todos/archive-done | 把全部已完成的待办归档，返回 `{"archived": 数量}` |
-| POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，其他待办不动 |
+| POST | /api/agent/todos/batch | 批量：`{"ops": [{"op": "create"|"update"|"delete"|"restore", "id"?, "version"?, "ref"?, ...字段}]}`，最多 200 个；逐条执行、逐条返回结果，一条失败不影响其他条 |
+| POST | /api/agent/todos/archive-done | 把全部已完成的归档 |
+| POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，其他不动 |
+| GET | /api/agent/todos/changes?since=<cursor> | 变更流（见 3.4） |
+| GET | /api/agent/todos/due?from=&to=&field=remind | 时间窗口内到点的事项（见 3.5） |
+| GET | /api/agent/todos/lookup?system=feishu&external_id=... | 按外部 id 查找 |
+| GET | /api/agent/todos/<id>/history | 这条待办的修改记录（最新在前） |
+| GET | /api/agent/todos/history?editor=agent&limit=100 | 全部修改记录；可按 `group_id`、`before_id` 筛选 |
+| POST | /api/agent/todos/revert | 撤销：`{"group_id": "..."}` 撤销一次请求的全部改动，或 `{"history_id": n}` 撤销一条 |
 
-待办文字是一行纯文本（换行会变成空格），最多 %(max_todo)d 字。
+日期也可以用 `"due": "2026-11-30"`（全天）或 `"due": "2026-11-30T15:00:00+08:00"` 一次设定日期和时间。把 `due_date` 设为 `null` 会同时清除时间、重复和提醒。
+
+### 3.3 完成、重复、冲突和撤销
+
+- 完成普通事项：`PATCH {"done": true}`。`done=false` 取消完成，同时取消归档。
+- 完成重复事项：原事项保持 `done=false`、`id` 不变，`due_date` 推进到下一次（跳过已经过去的日子）；同时生成一条已完成记录（`series_id` 指向原事项），在响应的 `completed_occurrence` 里返回。重复到 `UNTIL` 为止后再完成，原事项就真正完成。
+- 冲突：写入时带上读取到的 `version`。如果期间用户或别的 Agent 改过，返回 409，响应里的 `item` 是最新内容；请重新读取、合并后再写。不带 `version` 会直接覆盖。
+- 每次写入都会返回或记录 `group_id`（批量和新建多条在响应里给出）。每条改动的前后值都留在修改记录里；撤销时如果那条待办之后又被改过，会返回 409 而不覆盖（确认要覆盖可加 `"force": true`）。
+
+### 3.4 变更流
+
+`GET /api/agent/todos/changes?since=0` 返回 `seq` 大于 `since` 的全部待办（按 `seq` 升序，每次最多 `limit` 条，默认 500），另有 `cursor` 和 `has_more`。保存 `cursor`，下次用它作为 `since`。删除的待办以 `deleted: true` 出现（墓碑），30 天后彻底清理；如果游标早于已清理的记录，返回 410 和 `full_resync: true`，请用 `since=0` 重新全量同步。
+
+### 3.5 到点查询
+
+`GET /api/agent/todos/due?from=<ISO>&to=<ISO>&field=remind` 返回提醒时刻落在 `[from, to)` 的未完成事项，窗口最长 62 天；`field=due` 改按到期时刻。重复事项会展开成每一次，`key`（`<id>@<日期>`）可用于去重。每项含 `remind_at`、`due_at`、`occurrence_date`、`all_day`、`title` 和完整的 `item`。
+
+### 3.6 整理时请遵守
+
+1. 标题写成要做的事（如「交物业费」），不要带日期、星期、时间、「提醒我」之类的前缀；这些信息放进字段，原话保留在 `source_text`。
+2. 只在确定时填日期和时间。没说上午下午、「下周五」可能有歧义时，保留最可能的理解，同时设 `needs_review: true` 并写 `review_note`；不要猜了却不标。
+3. 不要改动用户最近亲手改过的内容；所有修改带 `version`，遇到 409 以最新内容为准重新判断。
+4. 一次整理用一个批量请求，便于用户一键撤销；记下返回的 `group_id`。
+5. 合并重复项时，保留较早创建的那条，把另一条删除（可恢复），不要硬删信息：把补充内容写进保留那条的 `notes`。
 
 ## 4. 并发与备份
 
@@ -675,7 +768,7 @@ POST %(u)s/api/agent/connect
 ## 6. 错误
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容，404 不存在或已删除，409 版本冲突，413 内容过长，429 请求过多。
-""" % {"u": u, "max_todo": MAX_TODO_TEXT}
+""" % {"u": u, "max_todo": MAX_TODO_TEXT, "max_notes": MAX_TODO_NOTES}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1260,6 +1353,23 @@ def r_revoke(req, body, cid):
 
 TODO_ITEM = {"id": TODO_SCOPE, "kind": TODO_SCOPE, "title": "提醒"}
 TODO_LIVE = "deleted_at IS NULL AND archived_at IS NULL"
+TID = "(?P<tid>[0-9a-f]{16})"
+TZ_NAME = "Asia/Shanghai"
+BJ = datetime.timezone(datetime.timedelta(hours=8))
+ALLDAY_REMIND = 9 * 60          # all-day items remind relative to 09:00 on the due date
+MAX_TODO_NOTES = 5000
+MAX_SOURCE_TEXT = 2000
+MAX_ALERT = 28 * 1440
+MAX_BATCH = 200
+HISTORY_TTL = 180 * 86400
+TODO_SNAP = ("text", "notes", "due_date", "due_time", "rrule", "alert_minutes", "source", "source_text",
+             "needs_review", "review_note", "external_ids", "done_at", "archived_at", "deleted_at", "series_id")
+PUBLIC_NAME = {"text": "title"}
+WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+WD_CN = "一二三四五六日"
+FREQ_UNIT = {"DAILY": "天", "WEEKLY": "周", "MONTHLY": "个月", "YEARLY": "年"}
+EXT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+SYSTEM_ACTOR = ("system", "日期整理")
 
 
 def has_todo_scope(db, connection_id):
@@ -1278,7 +1388,7 @@ def todo_actor(req, db):
 
 def clean_todo_text(t):
     if not isinstance(t, str):
-        raise ApiError(400, "text 必须是字符串")
+        raise ApiError(400, "title 必须是字符串")
     t = re.sub(r"\s+", " ", t).strip()
     if not t:
         raise ApiError(400, "待办内容不能为空")
@@ -1287,10 +1397,272 @@ def clean_todo_text(t):
     return t
 
 
-def todo_public(r):
+def opt_str(v, field, limit, oneline=False):
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise ApiError(400, "%s 必须是字符串" % field)
+    v = re.sub(r"\s+", " ", v).strip() if oneline else v.replace("\r\n", "\n").strip()
+    if len(v) > limit:
+        raise ApiError(400, "%s 过长（最多 %d 字）" % (field, limit))
+    return v or None
+
+
+# -- dates and times (Asia/Shanghai, no DST)
+
+def bj_now():
+    return datetime.datetime.now(BJ)
+
+
+def iso_bj(dt):
+    return dt.astimezone(BJ).isoformat(timespec="seconds") if dt else None
+
+
+def to_date(s, field="due_date"):
+    if isinstance(s, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", s.strip()):
+        s = s.strip()
+        try:
+            return datetime.date(int(s[:4]), int(s[5:7]), int(s[8:]))
+        except ValueError:
+            pass
+    raise ApiError(400, "%s 必须是有效日期 YYYY-MM-DD" % field)
+
+
+def to_hm(s, field="due_time"):
+    m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)(?::00)?$", s.strip()) if isinstance(s, str) else None
+    if not m:
+        raise ApiError(400, "%s 必须是 24 小时制 HH:MM" % field)
+    return "%02d:%s" % (int(m.group(1)), m.group(2))
+
+
+def to_instant(v, field):
+    """ISO 8601 (naive = Beijing time), YYYY-MM-DD (00:00 Beijing) or Unix seconds → aware datetime in BJ."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return datetime.datetime.fromtimestamp(v, BJ)
+    if isinstance(v, str):
+        s = v.strip()
+        if re.match(r"^\d{9,11}(\.\d+)?$", s):
+            return datetime.datetime.fromtimestamp(float(s), BJ)
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+            return datetime.datetime.combine(to_date(s, field), datetime.time(0), BJ)
+        s = re.sub(r"[zZ]$", "+00:00", s.replace(" ", "T", 1))
+        try:
+            dt = datetime.datetime.fromisoformat(s)
+        except ValueError:
+            dt = None
+        if dt is not None:
+            return (dt.replace(tzinfo=BJ) if dt.tzinfo is None else dt).astimezone(BJ)
+    raise ApiError(400, "%s 必须是 ISO 8601 时间（如 2026-11-30T15:00:00+08:00）或 Unix 秒" % field)
+
+
+def due_instant(d, hm):
+    t = datetime.time(int(hm[:2]), int(hm[3:5])) if hm else datetime.time(0)
+    return datetime.datetime.combine(d, t, BJ)
+
+
+def remind_instant(d, hm, alert):
+    if alert is None:
+        return None
+    if hm:
+        return due_instant(d, hm) - datetime.timedelta(minutes=alert)
+    return due_instant(d, None) + datetime.timedelta(minutes=ALLDAY_REMIND - alert)
+
+
+# -- recurrence: RRULE subset FREQ / INTERVAL / BYDAY (weekly) / UNTIL (date)
+
+def make_rule(freq, interval=1, byday=None, until=None):
+    freq = str(freq or "").strip().upper()
+    if freq not in FREQ_UNIT:
+        raise ApiError(400, "重复频率 freq 必须是 DAILY、WEEKLY、MONTHLY 或 YEARLY")
+    if isinstance(interval, bool):
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    try:
+        iv = int(interval)
+    except (TypeError, ValueError):
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    if not 1 <= iv <= 999:
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    days = None
+    if byday:
+        if freq != "WEEKLY":
+            raise ApiError(400, "BYDAY 只能和 FREQ=WEEKLY 一起用")
+        if isinstance(byday, str):
+            byday = byday.split(",")
+        if not isinstance(byday, list):
+            raise ApiError(400, "byday 必须是 [\"MO\", \"WE\"] 这样的数组")
+        days = []
+        for d in byday:
+            d = str(d).strip().upper()
+            if d not in WEEKDAYS:
+                raise ApiError(400, "byday 只能是 MO TU WE TH FR SA SU")
+            if d not in days:
+                days.append(d)
+        days.sort(key=WEEKDAYS.index)
+    u = None
+    if until:
+        m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})(?:T\d{6}Z?)?$", str(until).strip())
+        try:
+            u = datetime.date(*map(int, m.groups())) if m else None
+        except ValueError:
+            u = None
+        if u is None:
+            raise ApiError(400, "until 必须是日期 YYYY-MM-DD")
+    return {"freq": freq, "interval": iv, "byday": days, "until": u}
+
+
+def parse_rrule(s):
+    if not isinstance(s, str):
+        raise ApiError(400, "rrule 必须是字符串")
+    s = s.strip()
+    if s.upper() in FREQ_UNIT:
+        return make_rule(s)
+    if s.upper().startswith("RRULE:"):
+        s = s[6:]
+    parts = {}
+    for p in s.split(";"):
+        p = p.strip()
+        if not p:
+            continue
+        if "=" not in p:
+            raise ApiError(400, "rrule 格式错误：%s" % p)
+        k, v = p.split("=", 1)
+        parts[k.strip().upper()] = v.strip().upper()
+    extra = set(parts) - {"FREQ", "INTERVAL", "BYDAY", "UNTIL", "WKST"}
+    if extra or parts.get("WKST", "MO") != "MO":
+        raise ApiError(400, "rrule 只支持 FREQ、INTERVAL、BYDAY（仅每周）和 UNTIL")
+    return make_rule(parts.get("FREQ"), parts.get("INTERVAL", "1"), parts.get("BYDAY"), parts.get("UNTIL"))
+
+
+def rule_from_value(v):
+    if isinstance(v, dict):
+        return make_rule(v.get("freq"), v.get("interval", 1), v.get("byday"), v.get("until"))
+    return parse_rrule(v)
+
+
+def rrule_text(rule):
+    s = "FREQ=%s;INTERVAL=%d" % (rule["freq"], rule["interval"])
+    if rule["byday"]:
+        s += ";BYDAY=" + ",".join(rule["byday"])
+    if rule["until"]:
+        s += ";UNTIL=" + rule["until"].strftime("%Y%m%d")
+    return s
+
+
+def rule_public(rule):
+    return {"freq": rule["freq"].lower(), "interval": rule["interval"], "byday": rule["byday"],
+            "until": rule["until"].isoformat() if rule["until"] else None}
+
+
+def rule_label(rule):
+    f, iv = rule["freq"], rule["interval"]
+    base = {"DAILY": "每天", "WEEKLY": "每周", "MONTHLY": "每月", "YEARLY": "每年"}[f] if iv == 1 else "每%d%s" % (iv, FREQ_UNIT[f])
+    if rule["byday"]:
+        days = "、".join(WD_CN[WEEKDAYS.index(d)] for d in rule["byday"])
+        if rule["byday"] == list(WEEKDAYS[:5]):
+            days = "工作日"
+        base = ("每周" + days if days != "工作日" else "工作日") if iv == 1 else ("每%d周的周%s" % (iv, days))
+    if rule["until"]:
+        base += "，到 %d月%d日" % (rule["until"].month, rule["until"].day)
+    return base
+
+
+def _safe_date(y, m, d):
+    try:
+        return datetime.date(y, m, d)
+    except (ValueError, OverflowError):
+        return None
+
+
+def occurrences(start, rule, stop=None):
+    """Occurrence dates on or after `start` (RFC 5545 semantics: months without the day are skipped)."""
+    ends = [d for d in (rule["until"], stop) if d is not None]
+    end = min(ends) if ends else None
+    f, iv = rule["freq"], rule["interval"]
+    for i in range(20000):
+        try:
+            if f == "DAILY":
+                cands = [start + datetime.timedelta(days=i * iv)]
+            elif f == "WEEKLY" and rule["byday"]:
+                wk = start - datetime.timedelta(days=start.weekday()) + datetime.timedelta(weeks=i * iv)
+                cands = [wk + datetime.timedelta(days=WEEKDAYS.index(d)) for d in rule["byday"]]
+            elif f == "WEEKLY":
+                cands = [start + datetime.timedelta(weeks=i * iv)]
+            elif f == "MONTHLY":
+                k = start.month - 1 + i * iv
+                if start.year + k // 12 > 9999:
+                    return
+                cands = [_safe_date(start.year + k // 12, k % 12 + 1, start.day)]
+            else:
+                if start.year + i * iv > 9999:
+                    return
+                cands = [_safe_date(start.year + i * iv, start.month, start.day)]
+        except OverflowError:
+            return
+        for d in cands:
+            if d is None or d < start:
+                continue
+            if end is not None and d > end:
+                return
+            yield d
+
+
+def next_occurrence(due, rule, min_date):
+    for d in occurrences(due, rule):
+        if d > due and d >= min_date:
+            return d
+    return None
+
+
+# -- rows, snapshots, history
+
+def todo_get(db, tid):
+    return db.execute("SELECT * FROM todos WHERE id=?", (tid,)).fetchone()
+
+
+def todo_row(db, tid, deleted=False):
+    r = todo_get(db, tid)
+    if not r or (r["deleted_at"] is not None) != deleted:
+        raise ApiError(404, "待办不存在" if not deleted else "这条待办不在最近删除中")
+    return r
+
+
+def todo_snap(r):
+    return {k: r[k] for k in TODO_SNAP}
+
+
+def ext_ids(raw):
+    try:
+        v = json.loads(raw or "{}")
+        return v if isinstance(v, dict) else {}
+    except ValueError:
+        return {}
+
+
+def todo_public(r, now_dt=None):
+    now_dt = now_dt or bj_now()
+    rule = parse_rrule(r["rrule"]) if r["rrule"] else None
+    due = rem = None
+    overdue = False
+    if r["due_date"]:
+        dd = to_date(r["due_date"])
+        due = due_instant(dd, r["due_time"])
+        rem = remind_instant(dd, r["due_time"], r["alert_minutes"])
+        if r["done_at"] is None and r["deleted_at"] is None:
+            overdue = due < now_dt if r["due_time"] else dd < now_dt.date()
     d = {
-        "id": r["id"], "text": r["text"], "done": r["done_at"] is not None, "done_at": r["done_at"],
-        "archived": r["archived_at"] is not None, "archived_at": r["archived_at"], "position": r["position"],
+        "id": r["id"], "title": r["text"], "text": r["text"], "notes": r["notes"] or "",
+        "due_date": r["due_date"], "due_time": r["due_time"], "all_day": bool(r["due_date"] and not r["due_time"]),
+        "due_at": iso_bj(due), "alert_minutes": r["alert_minutes"], "remind_at": iso_bj(rem),
+        "rrule": r["rrule"], "repeat": rule_public(rule) if rule else None, "repeat_label": rule_label(rule) if rule else "",
+        "overdue": overdue,
+        "done": r["done_at"] is not None, "done_at": r["done_at"],
+        "archived": r["archived_at"] is not None, "archived_at": r["archived_at"],
+        "deleted": r["deleted_at"] is not None,
+        "series_id": r["series_id"],
+        "source": r["source"], "source_text": r["source_text"],
+        "needs_review": bool(r["needs_review"]), "review_note": r["review_note"],
+        "external_ids": ext_ids(r["external_ids"]),
+        "version": r["version"], "seq": r["seq"], "position": r["position"],
         "created_at": r["created_at"], "updated_at": r["updated_at"], "created_by": r["creator_name"] or "",
         "editor_name": r["editor_name"] or "", "editor_is_agent": bool(r["editor"] and r["editor"] != HUMAN),
     }
@@ -1299,22 +1671,475 @@ def todo_public(r):
     return d
 
 
-def todo_row(db, tid, deleted=False):
-    r = db.execute("SELECT * FROM todos WHERE id=?", (tid,)).fetchone()
-    if not r or (r["deleted_at"] is not None) != deleted:
-        raise ApiError(404, "待办不存在" if not deleted else "这条待办不在最近删除中")
-    return r
-
-
 def todo_counts(db):
     r = db.execute(
         "SELECT SUM(deleted_at IS NULL AND done_at IS NULL) AS open, "
         "SUM(deleted_at IS NULL AND done_at IS NOT NULL AND archived_at IS NULL) AS done, "
         "SUM(deleted_at IS NULL AND archived_at IS NOT NULL) AS archived, "
-        "SUM(deleted_at IS NOT NULL) AS deleted FROM todos").fetchone()
-    return {"open_count": r["open"] or 0, "done_count": r["done"] or 0,
-            "archived_count": r["archived"] or 0, "deleted_count": r["deleted"] or 0}
+        "SUM(deleted_at IS NOT NULL) AS deleted, "
+        "SUM(deleted_at IS NULL AND done_at IS NULL AND needs_review=1) AS review FROM todos").fetchone()
+    return {"open_count": r["open"] or 0, "done_count": r["done"] or 0, "archived_count": r["archived"] or 0,
+            "deleted_count": r["deleted"] or 0, "needs_review_count": r["review"] or 0}
 
+
+def next_seq(db):
+    r = db.execute("SELECT v FROM meta WHERE k='todo_seq'").fetchone()
+    n = (int(r["v"]) if r else 0) + 1
+    db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_seq', ?)", (str(n),))
+    return n
+
+
+def meta_get(db, k):
+    r = db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+    return r["v"] if r else None
+
+
+def todo_group():
+    return uuid.uuid4().hex[:12]
+
+
+def log_todo(db, tid, action, actor, before, after, vb, va, group):
+    db.execute("INSERT INTO todo_history(todo_id, at, action, editor, editor_name, version_before, version_after, "
+               "before, after, group_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (tid, now(), action, actor[0], actor[1], vb, va,
+                None if before is None else json.dumps(before, ensure_ascii=False),
+                json.dumps(after, ensure_ascii=False), group))
+
+
+def todo_set(db, r, changes, actor, action, group):
+    """Apply column changes to a row: bumps version and change seq, records before/after in todo_history."""
+    before = todo_snap(r)
+    after = dict(before)
+    after.update(changes)
+    cols = [k for k in TODO_SNAP if after[k] != before[k]]
+    if not cols:
+        return r
+    db.execute("UPDATE todos SET %s, version=version+1, seq=?, updated_at=?, editor=?, editor_name=? WHERE id=?"
+               % ", ".join("%s=?" % c for c in cols),
+               [after[c] for c in cols] + [next_seq(db), now(), actor[0], actor[1], r["id"]])
+    log_todo(db, r["id"], action, actor, before, after, r["version"], r["version"] + 1, group)
+    return todo_get(db, r["id"])
+
+
+def todo_blank():
+    d = {k: None for k in TODO_SNAP}
+    d.update(notes="", needs_review=0, external_ids="{}")
+    return d
+
+
+def todo_insert(db, values, actor, group, position, action="create"):
+    tid, t = new_id(), now()
+    row = todo_blank()
+    row.update(values)
+    cols = list(TODO_SNAP) + ["id", "position", "created_at", "updated_at", "creator_name", "editor", "editor_name",
+                              "version", "seq"]
+    vals = [row[k] for k in TODO_SNAP] + [tid, position, t, t, actor[1], actor[0], actor[1], 1, next_seq(db)]
+    db.execute("INSERT INTO todos(%s) VALUES(%s)" % (", ".join(cols), ", ".join("?" * len(cols))), vals)
+    log_todo(db, tid, action, actor, None, {k: row[k] for k in TODO_SNAP}, None, 1, group)
+    return todo_get(db, tid)
+
+
+# -- request fields
+
+def todo_fields(body):
+    """Writable fields present in a request body → {column: value}; each field validated on its own."""
+    f = {}
+    if "title" in body or "text" in body:
+        f["text"] = clean_todo_text(body["title"] if "title" in body else body["text"])
+    if "notes" in body:
+        f["notes"] = opt_str(body["notes"], "notes", MAX_TODO_NOTES) or ""
+    if "due" in body:
+        v = body["due"]
+        if v in (None, ""):
+            f["due_date"] = f["due_time"] = None
+        elif isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", v.strip()):
+            f["due_date"], f["due_time"] = to_date(v, "due").isoformat(), None
+        else:
+            dt = to_instant(v, "due")
+            f["due_date"], f["due_time"] = dt.date().isoformat(), dt.strftime("%H:%M")
+    if "due_date" in body:
+        v = body["due_date"]
+        f["due_date"] = None if v in (None, "") else to_date(v).isoformat()
+    if "due_time" in body:
+        v = body["due_time"]
+        f["due_time"] = None if v in (None, "") else to_hm(v)
+    if "rrule" in body or "repeat" in body:
+        v = body["rrule"] if "rrule" in body else body["repeat"]
+        f["rrule"] = None if v in (None, "", False) else rrule_text(rule_from_value(v))
+    if "alert_minutes" in body:
+        v = body["alert_minutes"]
+        if v is not None:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= MAX_ALERT:
+                raise ApiError(400, "alert_minutes 必须是 0 到 %d 的整数，或 null 表示不提醒" % MAX_ALERT)
+            v = int(v)
+        f["alert_minutes"] = v
+    if "source" in body:
+        f["source"] = opt_str(body["source"], "source", 40, oneline=True)
+    if "source_text" in body:
+        f["source_text"] = opt_str(body["source_text"], "source_text", MAX_SOURCE_TEXT)
+    if "needs_review" in body:
+        f["needs_review"] = 1 if body["needs_review"] else 0
+    if "review_note" in body:
+        f["review_note"] = opt_str(body["review_note"], "review_note", 500, oneline=True)
+    if "external_ids" in body:
+        v = body["external_ids"]
+        if not isinstance(v, dict):
+            raise ApiError(400, "external_ids 必须是对象，例如 {\"feishu\": \"...\"}")
+        for k, x in v.items():
+            if not EXT_KEY_RE.match(k):
+                raise ApiError(400, "external_ids 的键只能用小写字母、数字和 _ . -（最长 32）")
+            if x is not None and (not isinstance(x, str) or not x or len(x) > 200):
+                raise ApiError(400, "external_ids 的值必须是 1 到 200 字的字符串，或 null 表示删除")
+        f["external_ids"] = v
+    return f
+
+
+def todo_resolve(cur, f):
+    """Merge validated fields into a snapshot and enforce the cross-field rules."""
+    new = dict(cur)
+    ext = f.get("external_ids")
+    new.update({k: v for k, v in f.items() if k != "external_ids"})
+    if ext is not None:
+        merged = ext_ids(cur.get("external_ids"))
+        for k, v in ext.items():
+            if v is None:
+                merged.pop(k, None)
+            else:
+                merged[k] = v
+        new["external_ids"] = json.dumps(merged, ensure_ascii=False, sort_keys=True)
+    if new["due_date"] is None:
+        if f.get("due_time"):
+            raise ApiError(400, "设置时间之前要先有日期（due_date）")
+        if f.get("rrule"):
+            raise ApiError(400, "设置重复之前要先有日期（due_date）")
+        new["due_time"] = new["rrule"] = new["alert_minutes"] = None
+    else:
+        if cur.get("due_date") is None and "alert_minutes" not in f:
+            new["alert_minutes"] = 0
+        if new["rrule"]:
+            rule = parse_rrule(new["rrule"])
+            if rule["byday"]:
+                first = next(occurrences(to_date(new["due_date"]), rule), None)
+                if first:
+                    new["due_date"] = first.isoformat()
+    if "needs_review" in f and not new["needs_review"] and "review_note" not in f:
+        new["review_note"] = None
+    return new
+
+
+def check_version(r, body):
+    v = body.get("version")
+    if v is None:
+        return
+    if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and v.isdigit())):
+        raise ApiError(400, "version 必须是整数")
+    if int(v) != r["version"]:
+        raise ApiError(409, "这条待办在你读取之后被「%s」改过（当前 version=%d），请重新读取、合并后再提交"
+                       % (r["editor_name"] or "其他人", r["version"]),
+                       {"item": todo_public(r), "current_version": r["version"]})
+
+
+def todo_create_values(item, is_agent):
+    body = {"text": item} if isinstance(item, str) else item
+    if not isinstance(body, dict):
+        raise ApiError(400, "每条待办必须是文字或对象")
+    if "title" not in body and "text" not in body:
+        raise ApiError(400, "缺少 title")
+    f = todo_fields(body)
+    if body.get("parse_date") and not any(k in body for k in ("due", "due_date", "due_time")):
+        p = parse_date_text(f["text"], bj_now().date())
+        if p.get("due_date"):
+            f.setdefault("source_text", f["text"])
+            f.update(text=p["title"], due_date=p["due_date"], due_time=p["due_time"])
+            if p.get("review_note"):
+                f.update(needs_review=1, review_note=p["review_note"])
+    new = todo_resolve(todo_blank(), f)
+    new.update(done_at=None, archived_at=None, deleted_at=None, series_id=None)
+    if not new["source"]:
+        new["source"] = "agent" if is_agent else "web"
+    return new
+
+
+def todo_update(db, actor, r, body, group):
+    check_version(r, body)
+    new = todo_resolve(todo_snap(r), todo_fields(body))
+    t = now()
+    completed = None
+    action = "update"
+    if "done" in body:
+        if body["done"]:
+            if r["done_at"] is None:
+                action = "complete"
+                rule = parse_rrule(new["rrule"]) if new["rrule"] else None
+                nxt = next_occurrence(to_date(new["due_date"]), rule, bj_now().date()) if rule else None
+                if nxt:
+                    occ = {k: new[k] for k in ("text", "notes", "due_date", "due_time", "alert_minutes", "source", "source_text")}
+                    occ.update(done_at=t, series_id=r["id"])
+                    completed = todo_insert(db, occ, actor, group, r["position"], action="occurrence")
+                    new["due_date"] = nxt.isoformat()
+                    action = "repeat"
+                else:
+                    new["done_at"] = t
+        elif r["done_at"] is not None:
+            new["done_at"] = new["archived_at"] = None
+            action = "reopen"
+    if "archived" in body:
+        if body["archived"]:
+            if new["done_at"] is None:
+                raise ApiError(400, "只有已完成的待办可以归档")
+            if new["archived_at"] is None:
+                new["archived_at"] = t
+                action = "archive"
+        else:
+            new["archived_at"] = None
+    return todo_set(db, r, new, actor, action, group), completed
+
+
+def todo_delete(db, actor, r, body, group):
+    check_version(r, body)
+    return todo_set(db, r, {"deleted_at": now()}, actor, "delete", group)
+
+
+def todo_restore(db, actor, r, group):
+    return todo_set(db, r, {"deleted_at": None}, actor, "restore", group)
+
+
+def todo_revert(db, actor, entries, group, force=False):
+    """Undo history entries: each touched item goes back to its state before the first entry,
+    unless it changed again after the last one (then 409 unless force)."""
+    per, order = {}, []
+    for e in entries:
+        if e["todo_id"] not in per:
+            per[e["todo_id"]] = [e, e]
+            order.append(e["todo_id"])
+        else:
+            per[e["todo_id"]][1] = e
+    results = []
+    for tid in order:
+        first, last = per[tid]
+        r = todo_get(db, tid)
+        res = {"id": tid}
+        if r is None:
+            res.update(ok=False, status=410, error="这条待办已被彻底清理，无法撤销")
+        elif not force and r["version"] != last["version_after"]:
+            res.update(ok=False, status=409, item=todo_public(r),
+                       error="这条待办之后又被改过（当前 version=%d），没有撤销；确认要覆盖请加 force=true" % r["version"])
+        else:
+            target = json.loads(first["before"]) if first["before"] else None
+            changes = {"deleted_at": r["deleted_at"] or now()} if target is None else {k: target.get(k) for k in TODO_SNAP}
+            res.update(ok=True, status=200, item=todo_public(todo_set(db, r, changes, actor, "revert", group)))
+        results.append(res)
+    return results
+
+
+def history_public(e):
+    before = json.loads(e["before"]) if e["before"] else {}
+    after = json.loads(e["after"]) if e["after"] else {}
+    for side in (before, after):
+        if "external_ids" in side:
+            side["external_ids"] = ext_ids(side["external_ids"])
+    changes = {}
+    for k in TODO_SNAP:
+        a, b = before.get(k), after.get(k)
+        if e["before"] is None and b in (None, "", 0, {}):
+            continue
+        if a != b:
+            changes[PUBLIC_NAME.get(k, k)] = {"from": a, "to": b}
+    return {"id": e["id"], "todo_id": e["todo_id"], "title": after.get("text") or before.get("text") or "",
+            "at": e["at"], "action": e["action"], "editor_name": e["editor_name"] or "",
+            "editor_is_agent": bool(e["editor"] and e["editor"] != HUMAN),
+            "version_before": e["version_before"], "version_after": e["version_after"],
+            "group_id": e["group_id"], "changes": changes}
+
+
+# -- dates written inside the text (one-off migration, and opt-in parse_date on create)
+
+CN_WD = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+DATE_RES = (
+    re.compile(r"(?:(?P<y>\d{4})\s*年\s*)?(?<!\d)(?P<m>\d{1,2})\s*月\s*(?P<d>\d{1,2})\s*[日号號]"),
+    re.compile(r"(?<!\d)(?P<y>\d{4})[-/.](?P<m>\d{1,2})[-/.](?P<d>\d{1,2})(?!\d)"),
+)
+WD_RE = re.compile(r"\s*[（(]?\s*(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])\s*[)）]?")
+TIME_RE = re.compile(r"\s*(?P<ap>凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|今晚|夜里)?\s*"
+                     r"(?:(?P<hh>\d{1,2})[:：](?P<mm>\d{2})(?!\d)|(?P<h2>\d{1,2})\s*[点點时](?:\s*(?P<half>半)|\s*(?P<m2>\d{1,2})\s*分?)?)")
+REL_RE = re.compile(r"今天|明天|后天|今晚|明早|明晚|下周|下个?星期|本周|这周|周末|(?:周|星期|礼拜)[一二三四五六日天]")
+TRIM = " \t,，.。:：;；、-—~～"
+
+
+def parse_date_text(text, ref):
+    """Find one unambiguous absolute date (and optional time) in `text`.
+    Returns {"due_date", "due_time", "title", "review_note"} or {"reason"} when it should be left alone."""
+    found = [m for rx in DATE_RES for m in rx.finditer(text)]
+    if not found:
+        return {"reason": "相对日期（今天/明天/周几），不自动换算" if REL_RE.search(text) else "没有日期"}
+    if len(found) > 1:
+        return {"reason": "有不止一个日期"}
+    m = found[0]
+    mo, dy = int(m.group("m")), int(m.group("d"))
+    if m.group("y"):
+        date = _safe_date(int(m.group("y")), mo, dy)
+    else:
+        date = _safe_date(ref.year, mo, dy)
+        if date and date < ref - datetime.timedelta(days=60):
+            date = _safe_date(ref.year + 1, mo, dy)
+    if not date:
+        return {"reason": "日期无效"}
+    end = m.end()
+    wm = WD_RE.match(text, end)
+    if wm:
+        if CN_WD[wm.group("wd")] != date.weekday():
+            return {"reason": "星期和日期对不上"}
+        end = wm.end()
+    due_time = note = None
+    tm = TIME_RE.match(text, end)
+    if tm and (tm.group("hh") or tm.group("h2")):
+        ap = tm.group("ap")
+        if tm.group("hh"):
+            h, mi, colon = int(tm.group("hh")), int(tm.group("mm")), True
+        else:
+            h, mi, colon = int(tm.group("h2")), 30 if tm.group("half") else int(tm.group("m2") or 0), False
+        if ap in ("下午", "傍晚", "晚上", "今晚", "夜里") and h < 12:
+            h += 12
+        elif ap == "中午" and h < 6:
+            h += 12
+        if h <= 23 and mi <= 59:
+            if ap or h >= 13 or (colon and h >= 7):
+                due_time = "%02d:%02d" % (h, mi)
+                end = tm.end()
+            else:
+                note = "“%s”没说上午还是下午，时间没有设置" % tm.group(0).strip()
+    left, right = text[:m.start()].rstrip(TRIM), text[end:].lstrip(TRIM)
+    title = re.sub(r"\s+", " ", (left + " " + right).strip(TRIM))
+    if not title:
+        return {"reason": "去掉日期后没有内容"}
+    return {"due_date": date.isoformat(), "due_time": due_time, "title": title, "review_note": note}
+
+
+def cli_todo_dates(store, args):
+    """python server.py todo-dates [--apply] | --revert <group_id>"""
+    if "--revert" in args:
+        gid = args[args.index("--revert") + 1] if args.index("--revert") + 1 < len(args) else ""
+        with store.tx() as db:
+            entries = db.execute("SELECT * FROM todo_history WHERE group_id=? ORDER BY id", (gid,)).fetchall()
+            if not entries:
+                print("没有这个迁移批次：%s" % gid)
+                return 1
+            results = todo_revert(db, SYSTEM_ACTOR, entries, todo_group())
+        for x in results:
+            print(json.dumps({k: x[k] for k in ("id", "ok", "status", "error") if k in x}, ensure_ascii=False))
+        return 0
+    apply = "--apply" in args
+    group = "migrate-" + bj_now().strftime("%Y%m%d%H%M%S")
+    n_set = n_skip = 0
+    with store.tx() as db:
+        for r in db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND due_date IS NULL ORDER BY position").fetchall():
+            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], BJ).date())
+            out = {"id": r["id"], "text": r["text"]}
+            if not p.get("due_date"):
+                n_skip += 1
+                out.update(action="skip", reason=p["reason"])
+            else:
+                n_set += 1
+                out.update(action="set", title=p["title"], due_date=p["due_date"], due_time=p["due_time"],
+                           review_note=p["review_note"])
+                if apply:
+                    changes = {"text": p["title"], "due_date": p["due_date"], "due_time": p["due_time"],
+                               "alert_minutes": 0, "source_text": r["source_text"] or r["text"]}
+                    if p["review_note"]:
+                        changes.update(needs_review=1, review_note=p["review_note"])
+                    todo_set(db, r, changes, SYSTEM_ACTOR, "migrate", group)
+            print(json.dumps(out, ensure_ascii=False))
+    print("%s：拆出日期 %d 条，未动 %d 条%s" % ("已执行" if apply else "预览（未写入）", n_set, n_skip,
+          "；回退：python server.py todo-dates --revert %s" % group if apply and n_set else ""))
+    return 0
+
+
+# -- calendar feed (read-only iCalendar)
+
+def ics_escape(s):
+    return (s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\n").replace("\n", "\\n")
+
+
+def ics_fold(line):
+    out, cur, size = [], "", 0
+    for ch in line:
+        b = len(ch.encode("utf-8"))
+        if size + b > (75 if not out else 74):
+            out.append(cur)
+            cur, size = "", 0
+        cur += ch
+        size += b
+    out.append(cur)
+    return "\r\n ".join(out)
+
+
+def ics_duration(minutes):
+    if minutes == 0:
+        return "PT0S"
+    sign, m = ("-" if minutes < 0 else ""), abs(minutes)
+    d, rest = divmod(m, 1440)
+    h, mi = divmod(rest, 60)
+    s = "P" + ("%dD" % d if d else "")
+    if h or mi:
+        s += "T" + ("%dH" % h if h else "") + ("%dM" % mi if mi else "")
+    return sign + s
+
+
+def ics_utc(ts):
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(ts))
+
+
+def build_ics(rows):
+    host = urllib.parse.urlsplit(PUBLIC_URL).hostname or "notebook"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//notebook//reminders//ZH", "CALSCALE:GREGORIAN",
+             "METHOD:PUBLISH", "X-WR-CALNAME:提醒", "X-WR-TIMEZONE:" + TZ_NAME,
+             "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M",
+             "BEGIN:VTIMEZONE", "TZID:" + TZ_NAME, "BEGIN:STANDARD", "DTSTART:19700101T000000",
+             "TZOFFSETFROM:+0800", "TZOFFSETTO:+0800", "TZNAME:CST", "END:STANDARD", "END:VTIMEZONE"]
+    for r in rows:
+        d = to_date(r["due_date"])
+        done = r["done_at"] is not None
+        ev = ["BEGIN:VEVENT", "UID:%s@%s" % (r["id"], host), "DTSTAMP:" + ics_utc(r["updated_at"]),
+              "LAST-MODIFIED:" + ics_utc(r["updated_at"]), "SEQUENCE:%d" % r["version"],
+              "SUMMARY:" + ics_escape(("✓ " if done else "") + r["text"])]
+        if r["due_time"]:
+            ev += ["DTSTART;TZID=%s:%s" % (TZ_NAME, due_instant(d, r["due_time"]).strftime("%Y%m%dT%H%M%S")), "DURATION:PT30M"]
+        else:
+            ev += ["DTSTART;VALUE=DATE:" + d.strftime("%Y%m%d"),
+                   "DTEND;VALUE=DATE:" + (d + datetime.timedelta(days=1)).strftime("%Y%m%d"), "TRANSP:TRANSPARENT"]
+        if r["notes"]:
+            ev.append("DESCRIPTION:" + ics_escape(r["notes"]))
+        if r["rrule"] and not done:
+            rule = parse_rrule(r["rrule"])
+            rr = "FREQ=%s;INTERVAL=%d" % (rule["freq"], rule["interval"])
+            if rule["byday"]:
+                rr += ";BYDAY=" + ",".join(rule["byday"])
+            if rule["until"]:
+                if r["due_time"]:  # RFC 5545: with a TZID start, UNTIL is a UTC date-time
+                    end = datetime.datetime.combine(rule["until"], datetime.time(23, 59, 59), BJ)
+                    rr += ";UNTIL=" + end.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                else:
+                    rr += ";UNTIL=" + rule["until"].strftime("%Y%m%d")
+            ev.append("RRULE:" + rr)
+        if r["alert_minutes"] is not None and not done:
+            trig = -r["alert_minutes"] if r["due_time"] else ALLDAY_REMIND - r["alert_minutes"]
+            ev += ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + ics_escape(r["text"]),
+                   "TRIGGER:" + ics_duration(trig), "END:VALARM"]
+        ev.append("END:VEVENT")
+        lines += ev
+    lines.append("END:VCALENDAR")
+    return "".join(ics_fold(x) + "\r\n" for x in lines)
+
+
+def calendar_info(db):
+    tok = meta_get(db, "ics_token")
+    if not tok:
+        return {"enabled": False}
+    url = "%s/api/calendar/%s.ics" % (PUBLIC_URL, tok)
+    return {"enabled": True, "url": url, "webcal": re.sub(r"^https?://", "webcal://", url)}
+
+
+# -- routes (specific paths first; item routes only match 16-hex ids)
 
 @route("GET", "/api/todos")
 @route("GET", "/api/agent/todos", auth="agent")
@@ -1323,7 +2148,10 @@ def r_todos(req, body):
         todo_actor(req, db)
         open_rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NULL ORDER BY position, created_at" % TODO_LIVE).fetchall()
         done_rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NOT NULL ORDER BY done_at DESC" % TODO_LIVE).fetchall()
-        out = {"items": [todo_public(r) for r in open_rows + done_rows]}
+        if (req.query.get("sort") or [""])[0] == "due":
+            open_rows.sort(key=lambda r: (r["due_date"] is None, r["due_date"] or "", r["due_time"] or "", r["position"]))
+        n = bj_now()
+        out = {"items": [todo_public(r, n) for r in open_rows + done_rows], "timezone": TZ_NAME, "now": iso_bj(n)}
         out.update(todo_counts(db))
         return out
 
@@ -1346,88 +2174,215 @@ def r_todos_deleted(req, body):
         return {"items": [todo_public(r) for r in rows], "keep_days": TRASH_TTL // 86400}
 
 
+@route("GET", "/api/todos/changes")
+@route("GET", "/api/agent/todos/changes", auth="agent")
+def r_todo_changes(req, body):
+    try:
+        since = int((req.query.get("since") or ["0"])[0])
+        limit = max(1, min(int((req.query.get("limit") or ["500"])[0]), 1000))
+    except ValueError:
+        raise ApiError(400, "since 和 limit 必须是整数")
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        purged = int(meta_get(db, "todo_purged_seq") or 0)
+        if since < purged:
+            raise ApiError(410, "这个游标之后有删除记录已被清理，请用 since=0 重新全量同步",
+                           {"full_resync": True, "min_since": purged})
+        rows = db.execute("SELECT * FROM todos WHERE seq > ? ORDER BY seq LIMIT ?", (since, limit + 1)).fetchall()
+        more = len(rows) > limit
+        rows = rows[:limit]
+        cursor = rows[-1]["seq"] if rows else max(since, int(meta_get(db, "todo_seq") or 0))
+        n = bj_now()
+        return {"items": [todo_public(r, n) for r in rows], "cursor": cursor, "has_more": more,
+                "timezone": TZ_NAME, "now": iso_bj(n)}
+
+
+@route("GET", "/api/todos/due")
+@route("GET", "/api/agent/todos/due", auth="agent")
+def r_todo_due(req, body):
+    n = bj_now()
+    q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
+    frm = to_instant(q("from"), "from") if q("from") else n
+    to = to_instant(q("to"), "to") if q("to") else frm + datetime.timedelta(days=1)
+    field = q("field") or "remind"
+    if field not in ("remind", "due"):
+        raise ApiError(400, "field 只能是 remind 或 due")
+    if to <= frm or to - frm > datetime.timedelta(days=62):
+        raise ApiError(400, "时间窗口必须为正，且不超过 62 天")
+    entries = []
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NULL AND due_date IS NOT NULL" % TODO_LIVE).fetchall()
+        for r in rows:
+            if field == "remind" and r["alert_minutes"] is None:
+                continue
+            start = to_date(r["due_date"])
+            if r["rrule"]:
+                stop = (to + datetime.timedelta(minutes=r["alert_minutes"] or 0)).date() + datetime.timedelta(days=1)
+                dates = occurrences(start, parse_rrule(r["rrule"]), stop)
+            else:
+                dates = [start]
+            item = None
+            for d in dates:
+                due = due_instant(d, r["due_time"])
+                rem = remind_instant(d, r["due_time"], r["alert_minutes"])
+                inst = rem if field == "remind" else due
+                if inst >= to:
+                    break
+                if inst < frm:
+                    continue
+                item = item or todo_public(r, n)
+                entries.append({"key": "%s@%s" % (r["id"], d.isoformat()), "todo_id": r["id"],
+                                "occurrence_date": d.isoformat(), "due_at": iso_bj(due), "remind_at": iso_bj(rem),
+                                "all_day": not r["due_time"], "title": r["text"], "item": item})
+    entries.sort(key=lambda e: e["remind_at" if field == "remind" else "due_at"])
+    return {"items": entries, "from": iso_bj(frm), "to": iso_bj(to), "field": field, "timezone": TZ_NAME}
+
+
+@route("GET", "/api/todos/lookup")
+@route("GET", "/api/agent/todos/lookup", auth="agent")
+def r_todo_lookup(req, body):
+    system = (req.query.get("system") or [""])[0]
+    ext = (req.query.get("external_id") or [""])[0]
+    if not EXT_KEY_RE.match(system) or not ext:
+        raise ApiError(400, "需要 system 和 external_id 参数")
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todos WHERE external_ids LIKE ?", ("%" + json.dumps(ext, ensure_ascii=False)[1:-1] + "%",)).fetchall()
+        return {"items": [todo_public(r) for r in rows if ext_ids(r["external_ids"]).get(system) == ext]}
+
+
+@route("GET", "/api/todos/history")
+@route("GET", "/api/agent/todos/history", auth="agent")
+def r_todo_history_all(req, body):
+    q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
+    try:
+        limit = max(1, min(int(q("limit") or 100), 500))
+        before = int(q("before_id")) if q("before_id") else None
+    except ValueError:
+        raise ApiError(400, "limit 和 before_id 必须是整数")
+    sql, args = "SELECT * FROM todo_history WHERE 1=1", []
+    if before:
+        sql += " AND id < ?"
+        args.append(before)
+    if q("group_id"):
+        sql += " AND group_id = ?"
+        args.append(q("group_id"))
+    if q("editor") == "agent":
+        sql += " AND editor <> ?"
+        args.append(HUMAN)
+    elif q("editor") == "human":
+        sql += " AND editor = ?"
+        args.append(HUMAN)
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute(sql + " ORDER BY id DESC LIMIT ?", args + [limit]).fetchall()
+        return {"items": [history_public(e) for e in rows]}
+
+
 @route("POST", "/api/todos")
 @route("POST", "/api/agent/todos", auth="agent")
 def r_todo_create(req, body):
-    if "items" in body:
+    many = "items" in body
+    if many:
         raw = body.get("items")
-        if not isinstance(raw, list) or not raw or len(raw) > 200:
-            raise ApiError(400, "items 必须是 1 到 200 条文字组成的数组")
-        texts = [clean_todo_text(x) for x in raw]
+        if not isinstance(raw, list) or not raw or len(raw) > MAX_BATCH:
+            raise ApiError(400, "items 必须是 1 到 200 条组成的数组")
     else:
-        texts = [clean_todo_text(body.get("text"))]
+        raw = [body]
+    group = todo_group()
     with STORE.tx() as db:
-        editor, name = todo_actor(req, db)
-        low = db.execute("SELECT MIN(position) AS p FROM todos").fetchone()["p"]
-        base = (low if low is not None else 0) - len(texts)
-        t = now()
-        ids = []
-        for i, text in enumerate(texts):
-            tid = new_id()
-            db.execute("INSERT INTO todos(id, text, position, created_at, updated_at, creator_name, editor, editor_name) "
-                       "VALUES(?,?,?,?,?,?,?,?)", (tid, text, base + i, t, t, name, editor, name))
-            ids.append(tid)
-        items = [todo_public(todo_row(db, i)) for i in ids]
-    return items[0] if "items" not in body else {"items": items}
+        actor = todo_actor(req, db)
+        values = [todo_create_values(x, bool(req.agent)) for x in raw]
+        top = db.execute("SELECT MIN(position) AS p FROM todos").fetchone()["p"]
+        base = (top if top is not None else 0) - len(values)
+        items = [todo_public(todo_insert(db, v, actor, group, base + i)) for i, v in enumerate(values)]
+    return {"items": items, "group_id": group} if many else items[0]
 
 
-@route("PATCH", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)")
-@route("PATCH", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)", auth="agent")
-def r_todo_update(req, body, tid):
+@route("POST", "/api/todos/batch")
+@route("POST", "/api/agent/todos/batch", auth="agent")
+def r_todo_batch(req, body):
+    ops = body.get("ops")
+    if not isinstance(ops, list) or not ops or len(ops) > MAX_BATCH:
+        raise ApiError(400, "ops 必须是 1 到 200 个操作组成的数组")
+    group = todo_group()
+    results = []
     with STORE.tx() as db:
-        editor, name = todo_actor(req, db)
-        r = todo_row(db, tid)
-        text, done_at, archived_at = r["text"], r["done_at"], r["archived_at"]
-        t = now()
-        if "text" in body:
-            text = clean_todo_text(body.get("text"))
-        if "done" in body:
-            if body.get("done"):
-                done_at = done_at or t
-            else:
-                done_at = archived_at = None
-        if "archived" in body:
-            if body.get("archived"):
-                if done_at is None:
-                    raise ApiError(400, "只有已完成的待办可以归档")
-                archived_at = archived_at or t
-            else:
-                archived_at = None
-        if (text, done_at, archived_at) != (r["text"], r["done_at"], r["archived_at"]):
-            db.execute("UPDATE todos SET text=?, done_at=?, archived_at=?, updated_at=?, editor=?, editor_name=? WHERE id=?",
-                       (text, done_at, archived_at, t, editor, name, tid))
-        return todo_public(todo_row(db, tid))
+        actor = todo_actor(req, db)
+        top = db.execute("SELECT MIN(position) AS p FROM todos").fetchone()["p"] or 0
+        for i, op in enumerate(ops):
+            res = {"index": i}
+            db.execute("SAVEPOINT todo_op")
+            try:
+                if not isinstance(op, dict):
+                    raise ApiError(400, "每个操作必须是对象")
+                if "ref" in op:
+                    res["ref"] = op["ref"]
+                kind = op.get("op")
+                res["op"] = kind
+                occ = None
+                if kind == "create":
+                    top -= 1
+                    row = todo_insert(db, todo_create_values(op, bool(req.agent)), actor, group, top)
+                elif kind in ("update", "delete", "restore"):
+                    if not isinstance(op.get("id"), str):
+                        raise ApiError(400, "%s 需要 id" % kind)
+                    res["id"] = op["id"]
+                    if kind == "update":
+                        row, occ = todo_update(db, actor, todo_row(db, op["id"]), op, group)
+                    elif kind == "delete":
+                        row = todo_delete(db, actor, todo_row(db, op["id"]), op, group)
+                    else:
+                        row = todo_restore(db, actor, todo_row(db, op["id"], deleted=True), group)
+                else:
+                    raise ApiError(400, "op 必须是 create、update、delete 或 restore")
+                db.execute("RELEASE todo_op")
+                res.update(ok=True, status=200, id=row["id"], item=todo_public(row))
+                if occ:
+                    res["completed_occurrence"] = todo_public(occ)
+            except ApiError as e:
+                db.execute("ROLLBACK TO todo_op")
+                db.execute("RELEASE todo_op")
+                res.update(ok=False, status=e.status, error=e.message)
+                res.update(e.extra)
+            results.append(res)
+    ok_n = sum(1 for x in results if x["ok"])
+    return {"group_id": group, "results": results, "ok_count": ok_n, "error_count": len(results) - ok_n}
 
 
-@route("DELETE", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)")
-@route("DELETE", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)", auth="agent")
-def r_todo_delete(req, body, tid):
+@route("POST", "/api/todos/revert")
+@route("POST", "/api/agent/todos/revert", auth="agent")
+def r_todo_revert(req, body):
     with STORE.tx() as db:
-        editor, name = todo_actor(req, db)
-        todo_row(db, tid)
-        db.execute("UPDATE todos SET deleted_at=?, editor=?, editor_name=? WHERE id=?", (now(), editor, name, tid))
-    return {"ok": True}
-
-
-@route("POST", "/api/todos/(?P<tid>[A-Za-z0-9_-]+)/restore")
-@route("POST", "/api/agent/todos/(?P<tid>[A-Za-z0-9_-]+)/restore", auth="agent")
-def r_todo_restore(req, body, tid):
-    with STORE.tx() as db:
-        editor, name = todo_actor(req, db)
-        todo_row(db, tid, deleted=True)
-        db.execute("UPDATE todos SET deleted_at=NULL, updated_at=?, editor=?, editor_name=? WHERE id=?", (now(), editor, name, tid))
-        return todo_public(todo_row(db, tid))
+        actor = todo_actor(req, db)
+        if body.get("group_id"):
+            entries = db.execute("SELECT * FROM todo_history WHERE group_id=? ORDER BY id", (str(body["group_id"]),)).fetchall()
+        elif body.get("history_id") is not None:
+            try:
+                entries = db.execute("SELECT * FROM todo_history WHERE id=?", (int(body["history_id"]),)).fetchall()
+            except (TypeError, ValueError):
+                raise ApiError(400, "history_id 必须是整数")
+        else:
+            raise ApiError(400, "需要 group_id 或 history_id")
+        if not entries:
+            raise ApiError(404, "没有找到这条修改记录")
+        group = todo_group()
+        results = todo_revert(db, actor, entries, group, bool(body.get("force")))
+    return {"group_id": group, "results": results}
 
 
 @route("POST", "/api/todos/archive-done")
 @route("POST", "/api/agent/todos/archive-done", auth="agent")
 def r_todo_archive_done(req, body):
+    group = todo_group()
     with STORE.tx() as db:
-        editor, name = todo_actor(req, db)
+        actor = todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NOT NULL" % TODO_LIVE).fetchall()
         t = now()
-        cur = db.execute("UPDATE todos SET archived_at=?, updated_at=?, editor=?, editor_name=? "
-                         "WHERE %s AND done_at IS NOT NULL" % TODO_LIVE, (t, t, editor, name))
-    return {"ok": True, "archived": cur.rowcount}
+        for r in rows:
+            todo_set(db, r, {"archived_at": t}, actor, "archive", group)
+    return {"ok": True, "archived": len(rows), "group_id": group}
 
 
 @route("POST", "/api/todos/reorder")
@@ -1442,9 +2397,92 @@ def r_todo_reorder(req, body):
         positions = sorted(r["position"] for r in rows)
         if len(set(positions)) < len(positions):
             positions = [positions[0] + i * 1e-3 for i in range(len(positions))]
+        old = {r["id"]: r["position"] for r in rows}
         for i, tid in enumerate(ids):
-            db.execute("UPDATE todos SET position=? WHERE id=?", (positions[i], tid))
+            if old[tid] != positions[i]:
+                db.execute("UPDATE todos SET position=?, seq=? WHERE id=?", (positions[i], next_seq(db), tid))
     return {"ok": True}
+
+
+@route("GET", "/api/todos/calendar")
+def r_calendar_info(req, body):
+    with STORE.tx() as db:
+        return calendar_info(db)
+
+
+@route("POST", "/api/todos/calendar")
+def r_calendar_reset(req, body):
+    with STORE.tx() as db:
+        db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('ics_token', ?)", (secrets.token_urlsafe(24),))
+        return calendar_info(db)
+
+
+@route("DELETE", "/api/todos/calendar")
+def r_calendar_off(req, body):
+    with STORE.tx() as db:
+        db.execute("DELETE FROM meta WHERE k='ics_token'")
+        return calendar_info(db)
+
+
+@route("GET", "/api/calendar/(?P<token>[A-Za-z0-9_-]{16,80})\\.ics", auth=None)
+def r_calendar_feed(req, body, token):
+    with STORE.tx() as db:
+        cur = meta_get(db, "ics_token")
+        if not cur or not hmac.compare_digest(cur, token):
+            raise ApiError(404, "订阅地址无效或已重置")
+        rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND archived_at IS NULL AND due_date IS NOT NULL "
+                          "AND (done_at IS NULL OR done_at > ?) ORDER BY due_date, due_time", (now() - 60 * 86400,)).fetchall()
+    req.send_bytes(200, build_ics(rows).encode("utf-8"), "text/calendar; charset=utf-8",
+                   [("Cache-Control", "no-store, private"), ("Content-Disposition", 'inline; filename="reminders.ics"')])
+
+
+@route("GET", "/api/todos/" + TID)
+@route("GET", "/api/agent/todos/" + TID, auth="agent")
+def r_todo_get(req, body, tid):
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        r = todo_get(db, tid)
+        if not r:
+            raise ApiError(404, "待办不存在")
+        return todo_public(r)
+
+
+@route("GET", "/api/todos/" + TID + "/history")
+@route("GET", "/api/agent/todos/" + TID + "/history", auth="agent")
+def r_todo_history(req, body, tid):
+    with STORE.tx() as db:
+        todo_actor(req, db)
+        rows = db.execute("SELECT * FROM todo_history WHERE todo_id=? ORDER BY id DESC LIMIT 100", (tid,)).fetchall()
+        return {"items": [history_public(e) for e in rows]}
+
+
+@route("PATCH", "/api/todos/" + TID)
+@route("PATCH", "/api/agent/todos/" + TID, auth="agent")
+def r_todo_update(req, body, tid):
+    with STORE.tx() as db:
+        actor = todo_actor(req, db)
+        row, occ = todo_update(db, actor, todo_row(db, tid), body, todo_group())
+        out = todo_public(row)
+        if occ:
+            out["completed_occurrence"] = todo_public(occ)
+        return out
+
+
+@route("DELETE", "/api/todos/" + TID)
+@route("DELETE", "/api/agent/todos/" + TID, auth="agent")
+def r_todo_delete(req, body, tid):
+    with STORE.tx() as db:
+        actor = todo_actor(req, db)
+        row = todo_delete(db, actor, todo_row(db, tid), body, todo_group())
+        return {"ok": True, "item": todo_public(row)}
+
+
+@route("POST", "/api/todos/" + TID + "/restore")
+@route("POST", "/api/agent/todos/" + TID + "/restore", auth="agent")
+def r_todo_restore(req, body, tid):
+    with STORE.tx() as db:
+        actor = todo_actor(req, db)
+        return todo_public(todo_restore(db, actor, todo_row(db, tid, deleted=True), todo_group()))
 
 
 def issue_upload(body, uploader):
@@ -1657,8 +2695,15 @@ def maintenance_once(store):
         db.execute("DELETE FROM shares WHERE used_at IS NULL AND expires_at < ?", (t - 86400,))
         old = [r["id"] for r in db.execute("SELECT id FROM docs WHERE kind='note' AND deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,))]
         purge_docs(db, old)
-        db.execute("DELETE FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,))
-        last =db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
+        gone = db.execute("SELECT id, seq FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,)).fetchall()
+        if gone:
+            purged = max([r["seq"] for r in gone] + [int(meta_get(db, "todo_purged_seq") or 0)])
+            db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_purged_seq', ?)", (str(purged),))
+            for r in gone:
+                db.execute("DELETE FROM todos WHERE id=?", (r["id"],))
+                db.execute("DELETE FROM todo_history WHERE todo_id=?", (r["id"],))
+        db.execute("DELETE FROM todo_history WHERE at < ?", (t - HISTORY_TTL,))
+        last = db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
     day = bj_time(t, "%Y%m%d")
     if not last or last["v"] != day:
         backup_dir = os.path.join(DATA_DIR, "backups")
@@ -1716,6 +2761,9 @@ def main():
         cfg = json.loads(sys.stdin.read())
         sys.stdout.write(json.dumps({"username": cfg["username"], "password_hash": hash_password(cfg["password"])}))
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "todo-dates":
+        STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
+        sys.exit(cli_todo_dates(STORE, sys.argv[2:]))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     os.makedirs(DATA_DIR, exist_ok=True)
     STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
