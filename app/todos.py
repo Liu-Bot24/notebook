@@ -343,16 +343,15 @@ def todo_restore(db, actor, r, group):
 def todo_revert(db, actor, entries, group, force=False):
     """Undo history entries: each touched item goes back to its state before the first entry,
     unless it changed again after the last one (then 409 unless force)."""
-    per, order = {}, []
-    for e in entries:
-        if e["todo_id"] not in per:
-            per[e["todo_id"]] = [e, e]
-            order.append(e["todo_id"])
+    per = {}
+    for entry in entries:
+        tid = entry["todo_id"]
+        if tid in per:
+            per[tid][1] = entry
         else:
-            per[e["todo_id"]][1] = e
+            per[tid] = [entry, entry]
     results = []
-    for tid in order:
-        first, last = per[tid]
+    for tid, (first, last) in per.items():
         r = todo_get(db, tid)
         res = {"id": tid}
         if r is None:
