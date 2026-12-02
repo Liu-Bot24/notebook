@@ -23,7 +23,7 @@ from .images import issue_upload
 
 @route("GET", "/api/agent/guide", auth=None)
 def r_guide(req, body):
-    req.send_bytes(200, agent_guide().encode("utf-8"), "text/markdown; charset=utf-8", [("Cache-Control", "no-store")])
+    req.send_bytes(200, agent_guide().encode("utf-8"), "text/markdown; charset=utf-8", [("Cache-Control", "no-store")], compress=True)
 
 
 @route("POST", "/api/agent/connect", auth=None)
@@ -108,7 +108,7 @@ def r_agent_me(req, body):
         return {"connection_id": req.agent["id"], "name": a["name"], "todos": todos,
                 "agent": {"id": me, "handle": a["handle"], "name": a["name"], "intake": a["intake"],
                           "intake_label": INTAKE_LABEL.get(a["intake"], a["intake"]), "approver": approver_id(db) == me},
-                "inbox": {"unread": len(inbox_rows(db, me, "unread")), "pending": len(pending_rows(db, recipient=me))}}
+                "inbox": {"unread": inbox_rows(db, me, "unread", count=True), "pending": pending_rows(db, recipient=me, count=True)}}
 
 
 @route("GET", "/api/agent/docs", auth="agent")

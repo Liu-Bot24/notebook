@@ -49,6 +49,9 @@ class Client:
         try:
             with self.opener.open(req, timeout=10) as r:
                 raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    import gzip
+                    raw = gzip.decompress(raw)
                 return r.status, (json.loads(raw) if raw and r.headers.get_content_type() == "application/json" else raw), r.headers
         except urllib.error.HTTPError as e:
             raw = e.read()
@@ -92,6 +95,7 @@ def main():
         units()
         structured(base, tmp, env)
         mail(base, tmp)
+        caching(base)
         print("ALL PASSED")
     finally:
         proc.terminate()
@@ -530,6 +534,34 @@ def structured(base, tmp, env):
     out = cli("--revert", gid)
     st, x, _ = me.call("GET", "/api/todos/" + lg["id"])
     check(out.returncode == 0 and x["due_date"] is None and x["title"] == mig, "migration revert restores text")
+
+
+def caching(base):
+    """Conditional GET (ETag / 304) and gzip for JSON."""
+    print("conditional GET and compression")
+    me = Client(base)
+    me.call("POST", "/api/login", {"username": "tester", "password": PASS})
+    st, r, h = me.call("GET", "/api/todos")
+    tag = h.get("ETag")
+    check(st == 200 and tag and tag.startswith('W/"') and "now" in r, "GET carries a weak ETag; body still has now")
+    time.sleep(1.1)
+    st, r2, h2 = me.call("GET", "/api/todos", headers={"If-None-Match": tag})
+    check(st == 304 and r2 == b"" and h2.get("ETag") == tag, "unchanged list answers 304 with no body, although now moved on")
+    me.call("POST", "/api/todos", {"title": "缓存测试"})
+    st, r3, h3 = me.call("GET", "/api/todos", headers={"If-None-Match": tag})
+    check(st == 200 and h3.get("ETag") != tag and any(t["title"] == "缓存测试" for t in r3["items"]), "a change answers 200 with a new ETag")
+    st, _, h4 = me.call("POST", "/api/todos", {"title": "x"}, headers={"If-None-Match": h3.get("ETag")})
+    check(st == 200 and not h4.get("ETag"), "writes carry no ETag")
+    st, body, h5 = me.call("GET", "/api/todos", headers={"Accept-Encoding": "gzip"})
+    check(st == 200 and h5.get("Content-Encoding") == "gzip" and "items" in body and "now" in body, "large JSON is gzipped on request")
+    st, raw, h6 = me.call("GET", "/api/me", headers={"Accept-Encoding": "gzip"})
+    check(st == 200 and not h6.get("Content-Encoding") and raw["ok"], "small JSON stays plain")
+    st, raw, h7 = Client(base).call("GET", "/api/agent/guide", headers={"Accept-Encoding": "gzip"})
+    check(h7.get("Content-Encoding") == "gzip" and "Agent 接口说明" in raw.decode("utf-8"), "guide is gzipped on request")
+    st, ag, _ = me.call("GET", "/api/agents")
+    st, ap, _ = me.call("GET", "/api/approvals")
+    st, mine, _ = me.call("GET", "/api/me")
+    check(mine["approvals"] == ag["approvals"] == len(ap["items"]) + len(ap.get("grant_requests", [])), "badge counts match the lists")
 
 
 def mail(base, tmp):

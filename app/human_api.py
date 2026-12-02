@@ -58,8 +58,8 @@ def r_logout(req, body):
 def r_me(req, body):
     with state.STORE.tx() as db:
         n = db.execute("SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done_at IS NULL").fetchone()["n"]
-        approvals = len(pending_rows(db)) + len(grant_requests(db))
-        unread = len(inbox_rows(db, ME, "unread"))
+        approvals = pending_rows(db, count=True) + len(grant_requests(db))
+        unread = inbox_rows(db, ME, "unread", count=True)
     return {"ok": True, "public_url": PUBLIC_URL, "images": state.QINIU is not None, "todo_open": n,
             "approvals": approvals, "inbox_unread": unread}
 

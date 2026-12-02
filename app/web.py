@@ -1,6 +1,7 @@
 """HTTP plumbing: route table, request handler, auth, static files."""
 
 import glob
+import gzip
 import hashlib
 import json
 import mimetypes
@@ -21,6 +22,7 @@ from .guide import agent_guide
 # ---------------------------------------------------------------- HTTP
 
 ROUTES = []
+GZIP_MIN = 1024  # compress JSON and the guide from this size on (the CDN only compresses static files)
 
 
 def route(method, pattern, auth="human"):
@@ -61,22 +63,44 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get(os.environ.get("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")) or self.headers.get("X-Real-IP")
                 or self.client_address[0]).strip()
 
-    def send_bytes(self, status, body, ctype, headers=None):
+    def send_bytes(self, status, body, ctype, headers=None, compress=False):
+        headers = list(headers or [])
+        if compress and len(body) >= GZIP_MIN and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body, 6)
+            headers += [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        for k, v in (headers or []):
+        for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
     def send_json(self, status, obj, headers=None):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        """A successful GET carries an ETag; when the request's If-None-Match matches, the answer is 304 with no body
+        (the web client keeps the copy it already has). A top-level "now" (the server clock in to-do lists) is kept
+        out of the ETag so that an unchanged list still matches; it is appended to the body afterwards."""
         h = [("Cache-Control", "no-store")] + list(self.extra_headers) + list(headers or [])
-        self.send_bytes(status, body, "application/json; charset=utf-8", h)
+        clock = None
+        if isinstance(obj, dict) and "now" in obj:
+            obj = dict(obj)
+            clock = obj.pop("now")
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        if status == 200 and self.command in ("GET", "HEAD"):
+            tag = 'W/"%s"' % hashlib.sha1(body).hexdigest()[:20]
+            h.append(("ETag", tag))
+            if tag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+                self.send_response(304)
+                for k, v in h:
+                    self.send_header(k, v)
+                self.end_headers()
+                return
+        if clock is not None:
+            body = body[:-1] + (b", " if len(body) > 2 else b"") + b'"now": ' + json.dumps(clock).encode("utf-8") + b"}"
+        self.send_bytes(status, body, "application/json; charset=utf-8", h, compress=True)
 
     def read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -232,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, b"ok", "text/plain; charset=utf-8", [("Cache-Control", "no-store")])
             return
         if path in ("/agent.md", "/agent-guide"):
-            self.send_bytes(200, agent_guide().encode("utf-8"), "text/markdown; charset=utf-8", [("Cache-Control", "no-store")])
+            self.send_bytes(200, agent_guide().encode("utf-8"), "text/markdown; charset=utf-8", [("Cache-Control", "no-store")], compress=True)
             return
         if path == "/robots.txt":
             self.send_bytes(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")

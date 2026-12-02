@@ -39,16 +39,32 @@
   function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
   class ApiErr extends Error { constructor(status, msg, data) { super(msg); this.status = status; this.data = data; } }
+  // Last GET answer per path (in memory only). Polls send its ETag; a 304 means nothing changed, and the copy is
+  // returned again, marked .unchanged so a view can skip re-rendering.
+  const etags = new Map();
   async function api(method, path, body) {
-    const opt = { method, headers: {}, credentials: 'same-origin' };
+    const opt = { method, headers: {}, credentials: 'same-origin', cache: 'no-store' };
     if (method !== 'GET') opt.headers['X-Notebook'] = '1';
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    const cached = method === 'GET' ? etags.get(path) : null;
+    if (cached) opt.headers['If-None-Match'] = cached.tag;
     let res;
     try { res = await fetch(path, opt); } catch (e) { throw new ApiErr(0, '网络连接失败'); }
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* not json */ }
+    if (res.status === 304 && cached) {
+      const copy = JSON.parse(cached.text);
+      Object.defineProperty(copy, 'unchanged', { value: true });
+      return copy;
+    }
+    let text = '', data = null;
+    try { text = await res.text(); data = text ? JSON.parse(text) : null; } catch (e) { /* not json */ }
     if (res.status === 401 && path !== '/api/login') { showLogin(); throw new ApiErr(401, '请先登录'); }
     if (!res.ok) throw new ApiErr(res.status, (data && data.error) || ('请求失败（' + res.status + '）'), data);
+    const tag = method === 'GET' && data && typeof data === 'object' ? res.headers.get('ETag') : null;
+    etags.delete(path);
+    if (tag) {
+      etags.set(path, { tag, text });
+      if (etags.size > 40) etags.delete(etags.keys().next().value);
+    }
     return data;
   }
 
@@ -476,6 +492,7 @@
   function showLogin() {
     if ($('.login')) return;
     App.ctl = null;
+    etags.clear();
     const app = $('#app');
     app.textContent = '';
     const user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' });
@@ -1208,6 +1225,7 @@
     let d;
     try { d = await api('GET', '/api/todos'); } catch (e) { if (force) toast('载入失败：' + e.message, true); return; }
     setTodoBadge(d.open_count);
+    if (!force && d.unchanged && Todo.data) return;
     delete d.now;
     const sig = JSON.stringify(d);
     if (!force && sig === Todo.sig) return;

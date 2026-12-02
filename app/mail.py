@@ -46,9 +46,11 @@ def live_send_sql(alias="s"):
             % {"a": alias})
 
 
-def pending_rows(db, recipient=None, exclude_recipient=None):
+def pending_rows(db, recipient=None, exclude_recipient=None, count=False):
+    """Pending (send, recipient) rows, oldest first; with count=True only their number."""
     t = now()
-    sql = ("SELECT s.*, st.recipient, st.via_all FROM send_to st JOIN sends s ON s.id=st.send_id WHERE st.status='pending' "
+    sql = ("SELECT " + ("COUNT(*)" if count else "s.*, st.recipient, st.via_all") +
+           " FROM send_to st JOIN sends s ON s.id=st.send_id WHERE st.status='pending' "
            "AND st.revoked_at IS NULL AND " + live_send_sql())
     args = [t, t]
     if recipient:
@@ -57,6 +59,8 @@ def pending_rows(db, recipient=None, exclude_recipient=None):
     if exclude_recipient:
         sql += " AND st.recipient<>?"
         args.append(exclude_recipient)
+    if count:
+        return db.execute(sql, args).fetchone()[0]
     return db.execute(sql + " ORDER BY s.created_at LIMIT 300", args).fetchall()
 
 
@@ -68,8 +72,8 @@ def agent_public(db, a):
     return {"id": a["id"], "handle": a["handle"], "name": a["name"], "created_at": a["created_at"],
             "intake": a["intake"], "intake_label": INTAKE_LABEL.get(a["intake"], a["intake"]),
             "approver": approver_id(db) == a["id"], "connections": conns["n"], "last_used_at": conns["last"],
-            "notes": notes, "pending": len(pending_rows(db, recipient=a["id"])),
-            "unread": len(inbox_rows(db, a["id"], "unread"))}
+            "notes": notes, "pending": pending_rows(db, recipient=a["id"], count=True),
+            "unread": inbox_rows(db, a["id"], "unread", count=True)}
 
 
 def resolve_recipient(db, raw, allow_everyone=True):
@@ -444,9 +448,11 @@ def note_full(db, r, viewer, access, grant):
     return with_images(d, r["content"])
 
 
-def inbox_rows(db, viewer, status="open", since=None, limit=200):
+def inbox_rows(db, viewer, status="open", since=None, limit=200, count=False):
+    """A recipient's delivered items, newest first; with count=True only their number."""
     t = now()
-    sql = ("SELECT s.*, st.status AS intake, st.decided_by, st.read_at, st.archived_at FROM sends s JOIN send_to st ON st.send_id=s.id "
+    sql = ("SELECT " + ("COUNT(*)" if count else "s.*, st.status AS intake, st.decided_by, st.read_at, st.archived_at") +
+           " FROM sends s JOIN send_to st ON st.send_id=s.id "
            "WHERE st.recipient=? AND s.mode='deliver' AND st.revoked_at IS NULL AND " + live_send_sql())
     args = [viewer, t, t]
     if status == "pending":
@@ -462,6 +468,8 @@ def inbox_rows(db, viewer, status="open", since=None, limit=200):
     if since:
         sql += " AND s.starts_at>?"
         args.append(since)
+    if count:
+        return db.execute(sql, args).fetchone()[0]
     return db.execute(sql + " ORDER BY s.starts_at DESC LIMIT ?", args + [limit]).fetchall()
 
 

@@ -174,8 +174,8 @@ def r_agent_inbox(req, body):
     me = req.agent["agent_id"]
     with state.STORE.tx() as db:
         rows = inbox_rows(db, me, (req.query.get("status") or ["open"])[0], since_param(req))
-        return {"items": [inbox_item(db, s) for s in rows], "unread": len(inbox_rows(db, me, "unread")),
-                "pending": len(pending_rows(db, recipient=me))}
+        return {"items": [inbox_item(db, s) for s in rows], "unread": inbox_rows(db, me, "unread", count=True),
+                "pending": pending_rows(db, recipient=me, count=True)}
 
 
 @route("GET", "/api/agent/inbox/" + SID, auth="agent")
@@ -376,8 +376,8 @@ def r_agents(req, body):
     with state.STORE.tx() as db:
         rows = db.execute("SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at").fetchall()
         return {"agents": [agent_public(db, a) for a in rows], "approver": approver_id(db),
-                "approvals": len(pending_rows(db)) + len(grant_requests(db)),
-                "inbox_unread": len(inbox_rows(db, ME, "unread"))}
+                "approvals": pending_rows(db, count=True) + len(grant_requests(db)),
+                "inbox_unread": inbox_rows(db, ME, "unread", count=True)}
 
 
 @route("PATCH", "/api/agents/" + AID)
@@ -498,7 +498,7 @@ def r_send_revoke(req, body, sid):
 def r_inbox(req, body):
     with state.STORE.tx() as db:
         rows = inbox_rows(db, ME, (req.query.get("status") or ["open"])[0])
-        return {"items": [inbox_item(db, s) for s in rows], "unread": len(inbox_rows(db, ME, "unread"))}
+        return {"items": [inbox_item(db, s) for s in rows], "unread": inbox_rows(db, ME, "unread", count=True)}
 
 
 @route("GET", "/api/inbox/" + SID)
