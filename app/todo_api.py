@@ -187,7 +187,7 @@ def r_todo_due(req, body):
             start = to_date(r["due_date"])
             if r["rrule"]:
                 stop = (to + datetime.timedelta(minutes=r["alert_minutes"] or 0)).date() + datetime.timedelta(days=1)
-                dates = occurrences(start, parse_rrule(r["rrule"]), stop)
+                dates = occurrences(start, parse_rrule(r["rrule"]), stop, near=frm.date() - datetime.timedelta(days=1))
             else:
                 dates = [start]
             item = None

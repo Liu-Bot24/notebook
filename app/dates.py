@@ -18,7 +18,7 @@ def iso_bj(dt):
 
 
 def to_date(s, field="due_date"):
-    if isinstance(s, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", s.strip()):
+    if isinstance(s, str) and re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", s.strip()):
         s = s.strip()
         try:
             return datetime.date(int(s[:4]), int(s[5:7]), int(s[8:]))
@@ -28,7 +28,7 @@ def to_date(s, field="due_date"):
 
 
 def to_hm(s, field="due_time"):
-    m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)(?::00)?$", s.strip()) if isinstance(s, str) else None
+    m = re.match(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])(?::00)?$", s.strip()) if isinstance(s, str) else None
     if not m:
         raise ApiError(400, "%s 必须是 24 小时制 HH:MM" % field)
     return "%02d:%s" % (int(m.group(1)), m.group(2))
@@ -40,9 +40,9 @@ def to_instant(v, field):
         return datetime.datetime.fromtimestamp(v, BJ)
     if isinstance(v, str):
         s = v.strip()
-        if re.match(r"^\d{9,11}(\.\d+)?$", s):
+        if re.match(r"^[0-9]{9,11}(\.[0-9]+)?$", s):
             return datetime.datetime.fromtimestamp(float(s), BJ)
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", s):
             return datetime.datetime.combine(to_date(s, field), datetime.time(0), BJ)
         s = re.sub(r"[zZ]$", "+00:00", s.replace(" ", "T", 1))
         try:
@@ -73,7 +73,7 @@ def make_rule(freq, interval=1, byday=None, until=None):
     freq = str(freq or "").strip().upper()
     if freq not in FREQ_UNIT:
         raise ApiError(400, "重复频率 freq 必须是 DAILY、WEEKLY、MONTHLY 或 YEARLY")
-    if isinstance(interval, bool):
+    if isinstance(interval, bool) or (isinstance(interval, float) and not interval.is_integer()):
         raise ApiError(400, "interval 必须是 1 到 999 的整数")
     try:
         iv = int(interval)
@@ -99,7 +99,7 @@ def make_rule(freq, interval=1, byday=None, until=None):
         days.sort(key=WEEKDAYS.index)
     u = None
     if until:
-        m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})(?:T\d{6}Z?)?$", str(until).strip())
+        m = re.match(r"^([0-9]{4})-?([0-9]{2})-?([0-9]{2})(?:T[0-9]{6}Z?)?$", str(until).strip())
         try:
             u = datetime.date(*map(int, m.groups())) if m else None
         except ValueError:
@@ -172,12 +172,30 @@ def _safe_date(y, m, d):
         return None
 
 
-def occurrences(start, rule, stop=None):
-    """Occurrence dates on or after `start` (RFC 5545 semantics: months without the day are skipped)."""
+def _first_step(start, rule, near):
+    """An occurrence step whose date is on or before `near`, so a series begun long ago need not be walked from the start."""
+    if near is None or near <= start:
+        return 0
+    f, days = rule["freq"], (near - start).days
+    if f == "DAILY":
+        steps = days
+    elif f == "WEEKLY":
+        steps = days // 7
+    elif f == "MONTHLY":
+        steps = (near.year - start.year) * 12 + near.month - start.month
+    else:
+        steps = near.year - start.year
+    return max(0, steps // rule["interval"] - 1)
+
+
+def occurrences(start, rule, stop=None, near=None):
+    """Occurrence dates on or after `start` (RFC 5545 semantics: months without the day are skipped). With `near`, dates
+    well before it may be left out: iteration begins shortly before `near`."""
     ends = [d for d in (rule["until"], stop) if d is not None]
     end = min(ends) if ends else None
     f, iv = rule["freq"], rule["interval"]
-    for i in range(20000):
+    first = _first_step(start, rule, near)
+    for i in range(first, first + 20000):
         try:
             if f == "DAILY":
                 cands = [start + datetime.timedelta(days=i * iv)]
@@ -206,7 +224,7 @@ def occurrences(start, rule, stop=None):
 
 
 def next_occurrence(due, rule, min_date):
-    for d in occurrences(due, rule):
+    for d in occurrences(due, rule, near=max(due, min_date)):
         if d > due and d >= min_date:
             return d
     return None

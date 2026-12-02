@@ -341,6 +341,23 @@ def units():
     occ = list(dates.occurrences(dt.date(2026, 12, 2), rule, dt.date(2026, 12, 31)))
     check([d.isoformat() for d in occ] == ["2026-12-02", "2026-12-14", "2026-12-16", "2026-12-28", "2026-12-30"], "biweekly BYDAY expansion")
     check(dates.next_occurrence(dt.date(2026, 11, 1), dates.make_rule("DAILY"), dt.date(2026, 11, 29)) == dt.date(2026, 11, 29), "missed days skipped")
+    D = dt.date
+    check(dates.next_occurrence(D(1970, 1, 1), dates.make_rule("DAILY"), D(2060, 1, 1)) == D(2060, 1, 1)
+          and dates.next_occurrence(D(1990, 1, 3), dates.parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"), D(2070, 6, 1))
+          == next(x for x in dates.occurrences(D(1990, 1, 3), dates.parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"), D(2071, 1, 1))
+                  if x >= D(2070, 6, 1))
+          and dates.next_occurrence(D(1980, 1, 31), dates.make_rule("MONTHLY"), D(2090, 2, 1)) == D(2090, 3, 31)
+          and dates.next_occurrence(D(1960, 2, 29), dates.make_rule("YEARLY"), D(2097, 1, 1)) == D(2104, 2, 29),
+          "series begun decades ago still find their next date")
+
+    def rejects(fn, *a):
+        try:
+            fn(*a)
+        except util.ApiError as e:
+            return e.status == 400
+        return False
+    check(rejects(dates.make_rule, "DAILY", 1.5) and dates.make_rule("DAILY", 2.0)["interval"] == 2, "fractional interval rejected")
+    check(rejects(dates.to_hm, "٣:00") and rejects(dates.to_date, "２０２６-12-01") and dates.to_hm("9:05") == "09:05", "only ASCII digits in dates and times")
     line = todo_api.ics_fold("SUMMARY:" + "交物业费" * 20)
     check(all(len(x.encode()) <= 75 for x in line.split("\r\n")), "ics folding by octets")
     check(todo_api.ics_duration(-30) == "-PT30M" and todo_api.ics_duration(540) == "PT9H" and todo_api.ics_duration(-900) == "-PT15H", "ics durations")
