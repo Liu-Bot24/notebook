@@ -130,10 +130,15 @@ def write_doc(c, r, title, content, editor, editor_name, base_rev=None):
     return doc_row(c, r["id"]), vid
 
 
-def restore_version(c, r, vid, editor, editor_name):
-    v = c.execute("SELECT * FROM versions WHERE id=? AND doc_id=?", (vid, r["id"])).fetchone()
-    if not v:
+def version_row(db, doc_id, vid):
+    row = db.execute("SELECT * FROM versions WHERE id=? AND doc_id=?", (int(vid), doc_id)).fetchone()
+    if not row:
         raise ApiError(404, "历史版本不存在")
+    return row
+
+
+def restore_version(c, r, vid, editor, editor_name):
+    v = version_row(c, r["id"], vid)
     snapshot(c, r, "恢复历史版本前备份")
     title = r["title"] if r["kind"] == "pad" else v["title"]
     c.execute("UPDATE docs SET title=?, content=?, rev=rev+1, updated_at=?, editor=?, editor_name=? WHERE id=?",

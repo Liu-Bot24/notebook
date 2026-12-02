@@ -10,7 +10,7 @@ from .agents import INTAKE_LABEL, create_agent
 from . import state
 from .docs import (
     clean_content, create_note, doc_public, doc_row, folder_path, image_keys_in,
-    restore_version, snapshot, version_public, versions_of, write_doc)
+    restore_version, snapshot, version_public, version_row, versions_of, write_doc)
 from .shares import CODE_LIMIT, normalize_code
 from .guide import agent_guide
 from .web import route
@@ -187,10 +187,7 @@ def r_agent_versions(req, body, doc_id):
 def r_agent_version(req, body, doc_id, vid):
     with state.STORE.tx() as db:
         agent_doc(db, req.agent, doc_id)
-        v = db.execute("SELECT * FROM versions WHERE id=? AND doc_id=?", (int(vid), doc_id)).fetchone()
-        if not v:
-            raise ApiError(404, "历史版本不存在")
-        return version_public(v, full=True)
+        return version_public(version_row(db, doc_id, vid), full=True)
 
 
 @route("POST", "/api/agent/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)/restore", auth="agent")

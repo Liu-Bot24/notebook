@@ -12,7 +12,7 @@ from .agents import ME
 from . import state
 from .docs import (
     create_note, doc_public, doc_row, folder_descendants, new_position, purge_docs,
-    restore_version, snapshot, snippet, version_public, versions_of, write_doc)
+    restore_version, snapshot, snippet, version_public, version_row, versions_of, write_doc)
 from .shares import LOGIN_LIMIT, format_code
 from .guide import share_text
 from .web import route
@@ -140,10 +140,7 @@ def r_versions(req, body, doc_id):
 @route("GET", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)")
 def r_version(req, body, doc_id, vid):
     with state.STORE.tx() as db:
-        v = db.execute("SELECT * FROM versions WHERE id=? AND doc_id=?", (int(vid), doc_id)).fetchone()
-        if not v:
-            raise ApiError(404, "历史版本不存在")
-        return version_public(v, full=True)
+        return version_public(version_row(db, doc_id, vid), full=True)
 
 
 @route("POST", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)/restore")

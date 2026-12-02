@@ -11,7 +11,7 @@ from .db import meta_get
 from . import state
 from .docs import (
     clean_content, create_note, doc_public, doc_row, restore_version, snippet,
-    version_public, versions_of, write_doc)
+    version_public, version_row, versions_of, write_doc)
 from .web import route
 from .todos import opt_str
 from .mail import (
@@ -110,10 +110,7 @@ def r_nb_versions(req, body, nid):
 def r_nb_version(req, body, nid, vid):
     with state.STORE.tx() as db:
         own_note(db, req.agent["agent_id"], nid)
-        v = db.execute("SELECT * FROM versions WHERE id=? AND doc_id=?", (int(vid), nid)).fetchone()
-        if not v:
-            raise ApiError(404, "历史版本不存在")
-        return version_public(v, full=True)
+        return version_public(version_row(db, nid, vid), full=True)
 
 
 @route("POST", "/api/agent/notebook/" + NID + "/versions/(?P<vid>[0-9]+)/restore", auth="agent")
