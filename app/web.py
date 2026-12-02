@@ -120,20 +120,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.dispatch()
 
-    def do_HEAD(self):
-        self.dispatch()
-
-    def do_POST(self):
-        self.dispatch()
-
-    def do_PUT(self):
-        self.dispatch()
-
-    def do_PATCH(self):
-        self.dispatch()
-
-    def do_DELETE(self):
-        self.dispatch()
+    do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
 
     def dispatch(self):
         self.extra_headers = []
