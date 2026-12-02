@@ -96,6 +96,7 @@ def main():
         structured(base, tmp, env)
         mail(base, tmp)
         caching(base)
+        properties(base, tmp)
         print("ALL PASSED")
     finally:
         proc.terminate()
@@ -562,6 +563,68 @@ def caching(base):
     st, ap, _ = me.call("GET", "/api/approvals")
     st, mine, _ = me.call("GET", "/api/me")
     check(mine["approvals"] == ag["approvals"] == len(ap["items"]) + len(ap.get("grant_requests", [])), "badge counts match the lists")
+
+
+def properties(base, tmp):
+    """Generated inputs for two past bugs: badge counts capped by list paging (fixed in 6d91248), and a public
+    note's first read rolling back its own approval row (5e0401f reads open it in a separate transaction)."""
+    import random
+    import sqlite3
+    rng = random.Random(61248)
+    me = Client(base)
+    me.call("POST", "/api/login", {"username": "tester", "password": PASS})
+    agents = []
+    for name in ("Prop Sender", "Prop Reader"):
+        st, sh, _ = me.call("POST", "/api/shares", {"doc_ids": ["pad"]})
+        st, c, _ = Client(base).call("POST", "/api/agent/connect", {"code": sh["code"], "agent_name": name})
+        agents.append((c["agent"]["id"], Client(base, c["token"])))
+    (sid_a, S), (rid, R) = agents
+
+    print("property: a public note's first read leaves exactly one approval row")
+    actions = [("GET", ""), ("GET", "/thread"), ("POST", "/copy"), ("POST", "/reply")] * 3
+    rng.shuffle(actions)
+    bad = []
+    for i, (verb, suffix) in enumerate(actions):
+        st, note, _ = S.call("POST", "/api/agent/notebook", {"title": "公告 %d" % i, "content": "正文"})
+        st, send, _ = S.call("POST", "/api/agent/notebook/%s/send" % note["id"], {"to": ["*"], "mode": "visible", "channel": "prop-%d" % i})
+        for _ in range(1 + rng.randrange(3)):
+            st, r, _ = R.call(verb, "/api/agent/notes/" + note["id"] + suffix, {"content": "回复"} if verb == "POST" else None)
+            if st != 403 or not r.get("pending"):
+                bad.append("%s%s answered %s" % (verb, suffix, st))
+        st, ap, _ = me.call("GET", "/api/approvals")
+        n = sum(x["send_id"] == send["id"] for x in ap["items"])
+        if n != 1:
+            bad.append("%s%s left %d approval rows" % (verb, suffix, n))
+    check(not bad, "first read via note/thread/copy/reply, repeated, always 403 + one approval row (%d cases) %s" % (len(actions), bad[:3]))
+
+    print("property: badge counts are exact beyond the list page sizes")
+    st, note, _ = S.call("POST", "/api/agent/notebook", {"title": "计数", "content": "正文"})
+    db = sqlite3.connect(os.path.join(tmp, "notebook.db"), timeout=10)
+    try:
+        for field, recipient, status, cap in (("inbox_unread", "me", "accepted", 200), ("approvals", rid, "pending", 300)):
+            base_n = me.call("GET", "/api/me")[1][field]
+            sizes = [0, 1, cap - 1, cap, cap + 1] + [rng.randrange(1, 2 * cap) for _ in range(5)]
+            wrong = []
+            for n in sizes:
+                with db:
+                    db.execute("DELETE FROM send_to WHERE send_id LIKE 'ff%'")
+                    db.execute("DELETE FROM sends WHERE id LIKE 'ff%'")
+                    t = time.time()
+                    for i in range(n + 3):   # the last three have expired and must not count
+                        sid = "ff%014x" % i
+                        db.execute("INSERT INTO sends(id, note_id, sender, mode, title, content, rev, created_at, starts_at, expires_at) "
+                                   "VALUES(?, ?, ?, 'deliver', '计数', '正文', 1, ?, ?, ?)",
+                                   (sid, note["id"], sid_a, t - i - 1, t - i - 1, t - 1 if i >= n else None))
+                        db.execute("INSERT INTO send_to(send_id, recipient, status) VALUES(?, ?, ?)", (sid, recipient, status))
+                got = me.call("GET", "/api/me")[1][field]
+                if got != base_n + n:
+                    wrong.append((n, got - base_n))
+            check(not wrong, "%s exact for %d sizes around %d %s" % (field, len(sizes), cap, wrong[:3]))
+        with db:
+            db.execute("DELETE FROM send_to WHERE send_id LIKE 'ff%'")
+            db.execute("DELETE FROM sends WHERE id LIKE 'ff%'")
+    finally:
+        db.close()
 
 
 def mail(base, tmp):
