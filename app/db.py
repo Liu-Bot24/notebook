@@ -107,9 +107,7 @@ class Store:
                     "VALUES(?, 'pad', '速记', '', 0, 0, ?, ?)", (PAD_ID, t, t))
 
     def migrate_todos(self):
-        c = self.conn
-        c.execute("BEGIN IMMEDIATE")
-        try:
+        with self.tx() as c:
             have = {r[1] for r in c.execute("PRAGMA table_info(todos)")}
             for name, decl in TODO_COLUMNS:
                 if name not in have:
@@ -122,16 +120,10 @@ class Store:
                     n += 1
                     c.execute("UPDATE todos SET seq=? WHERE id=?", (n, tid))
                 c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_seq', ?)", (str(n),))
-        except BaseException:
-            c.execute("ROLLBACK")
-            raise
-        c.execute("COMMIT")
 
     def migrate_mail(self):
         """Add agent-notebook columns; give every live connection made before agent identities its own agent."""
-        c = self.conn
-        c.execute("BEGIN IMMEDIATE")
-        try:
+        with self.tx() as c:
             for table, cols in MAIL_COLUMNS.items():
                 have = {r[1] for r in c.execute("PRAGMA table_info(%s)" % table)}
                 for name, decl in cols:
@@ -144,10 +136,6 @@ class Store:
                                   "ORDER BY created_at").fetchall():
                 a = create_agent(c, conn["name"])
                 c.execute("UPDATE connections SET agent_id=? WHERE id=?", (a["id"], conn["id"]))
-        except BaseException:
-            c.execute("ROLLBACK")
-            raise
-        c.execute("COMMIT")
 
     @contextlib.contextmanager
     def tx(self):
