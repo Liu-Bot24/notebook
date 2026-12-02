@@ -1,0 +1,245 @@
+"""HTTP plumbing: route table, request handler, auth, static files."""
+
+import glob
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import traceback
+import urllib.parse
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler
+
+from .config import COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, SESSION_TTL, STATIC_DIR
+from .util import ApiError, log, now, sha256_hex
+from .agents import create_agent
+from . import state
+from .guide import agent_guide
+
+
+# ---------------------------------------------------------------- HTTP
+
+ROUTES = []
+
+
+def route(method, pattern, auth="human"):
+    rx = re.compile("^" + pattern + "$")
+
+    def deco(fn):
+        ROUTES.append((method, rx, fn, auth))
+        return fn
+    return deco
+
+
+
+
+def compute_static_version():
+    h = hashlib.sha256()
+    for path in sorted(glob.glob(os.path.join(STATIC_DIR, "**", "*"), recursive=True)):
+        if os.path.isfile(path):
+            with open(path, "rb") as fh:
+                h.update(path.encode("utf-8"))
+                h.update(fh.read())
+    return h.hexdigest()[:10]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "notebook"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    # -- plumbing
+    def log_request(self, code="-", size="-"):
+        path = urllib.parse.urlsplit(self.path).path
+        log.info("%s %s %s %s", self.client_ip(), self.command, path[:120], code)
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def client_ip(self):
+        return (self.headers.get(os.environ.get("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")) or self.headers.get("X-Real-IP")
+                or self.client_address[0]).strip()
+
+    def send_bytes(self, status, body, ctype, headers=None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, status, obj, headers=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        h = [("Cache-Control", "no-store")] + list(self.extra_headers) + list(headers or [])
+        self.send_bytes(status, body, "application/json; charset=utf-8", h)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise ApiError(413, "请求体过大")
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ApiError(400, "请求体不是有效的 JSON")
+        if not isinstance(data, dict):
+            raise ApiError(400, "请求体必须是 JSON 对象")
+        return data
+
+    def do_GET(self):
+        self.dispatch()
+
+    def do_HEAD(self):
+        self.dispatch()
+
+    def do_POST(self):
+        self.dispatch()
+
+    def do_PUT(self):
+        self.dispatch()
+
+    def do_PATCH(self):
+        self.dispatch()
+
+    def do_DELETE(self):
+        self.dispatch()
+
+    def dispatch(self):
+        self.extra_headers = []
+        self.session = None
+        self.agent = None
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
+        self.query = urllib.parse.parse_qs(parts.query)
+        method = "GET" if self.command == "HEAD" else self.command
+        try:
+            if path.startswith("/api/") or path.startswith("/img/"):
+                for m, rx, fn, auth in ROUTES:
+                    match = rx.match(path)
+                    if match and m == method:
+                        self.authorize(auth, method)
+                        body = self.read_json() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
+                        result = fn(self, body, **match.groupdict())
+                        if result is not None:
+                            self.send_json(200, result)
+                        return
+                if any(rx.match(path) for _, rx, _, _ in ROUTES):
+                    raise ApiError(405, "方法不支持")
+                raise ApiError(404, "接口不存在")
+            if method != "GET":
+                raise ApiError(405, "方法不支持")
+            self.serve_static(path)
+        except ApiError as e:
+            payload = {"error": e.message}
+            payload.update(e.extra)
+            self.send_json(e.status, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            log.error("unhandled error on %s %s\n%s", self.command, path, traceback.format_exc())
+            try:
+                self.send_json(500, {"error": "服务器内部错误"})
+            except Exception:
+                pass
+
+    # -- auth
+    def authorize(self, auth, method):
+        if auth == "human":
+            self.session = self.load_session()
+            if not self.session:
+                raise ApiError(401, "请先登录")
+            if method != "GET" and self.headers.get("X-Notebook") != "1":
+                raise ApiError(403, "缺少请求标记")
+        elif auth == "agent":
+            self.agent = self.load_agent()
+
+    def load_session(self):
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        try:
+            c = SimpleCookie()
+            c.load(raw)
+        except Exception:
+            return None
+        if COOKIE_NAME not in c:
+            return None
+        token = c[COOKIE_NAME].value
+        h = sha256_hex(token)
+        t = now()
+        with state.STORE.tx() as db:
+            s = db.execute("SELECT * FROM sessions WHERE token_hash=?", (h,)).fetchone()
+            if not s or s["expires_at"] < t:
+                return None
+            if t - s["last_seen"] > SESSION_RENEW_AFTER:
+                db.execute("UPDATE sessions SET last_seen=?, expires_at=? WHERE token_hash=?", (t, t + SESSION_TTL, h))
+                self.extra_headers.append(("Set-Cookie", self.cookie_header(token, SESSION_TTL)))
+        return {"hash": h}
+
+    def cookie_header(self, token, max_age):
+        parts = ["%s=%s" % (COOKIE_NAME, token), "Path=/", "Max-Age=%d" % max_age, "HttpOnly", "SameSite=Lax"]
+        if COOKIE_SECURE:
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def load_agent(self):
+        auth = self.headers.get("Authorization") or ""
+        m = re.match(r"^\s*Bearer\s+(\S+)\s*$", auth)
+        if not m:
+            raise ApiError(401, "缺少 Authorization: Bearer <token>")
+        h = sha256_hex(m.group(1))
+        t = now()
+        with state.STORE.tx() as db:
+            conn = db.execute("SELECT * FROM connections WHERE token_hash=?", (h,)).fetchone()
+            if not conn or conn["revoked_at"]:
+                raise ApiError(401, "令牌无效或连接已被断开")
+            a = db.execute("SELECT * FROM agents WHERE id=?", (conn["agent_id"],)).fetchone() if conn["agent_id"] else None
+            if a is None:
+                a = create_agent(db, conn["name"])
+                db.execute("UPDATE connections SET agent_id=? WHERE id=?", (a["id"], conn["id"]))
+            elif a["deleted_at"]:
+                raise ApiError(401, "令牌无效或连接已被断开")
+            if not conn["last_used_at"] or t - conn["last_used_at"] > 60:
+                db.execute("UPDATE connections SET last_used_at=? WHERE id=?", (t, conn["id"]))
+        return {"id": conn["id"], "name": a["name"], "editor": "agent:" + conn["id"],
+                "agent_id": a["id"], "handle": a["handle"]}
+
+    # -- static
+    def serve_static(self, path):
+        if path.startswith("/static/"):
+            rel = path[len("/static/"):]
+            full = os.path.realpath(os.path.join(STATIC_DIR, rel))
+            if not full.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(full):
+                raise ApiError(404, "文件不存在")
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if full.endswith(".webmanifest"):
+                ctype = "application/manifest+json"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/manifest+json", "image/svg+xml"):
+                ctype += "; charset=utf-8"
+            with open(full, "rb") as fh:
+                body = fh.read()
+            cache = "public, max-age=31536000, immutable" if self.query.get("v") else "no-cache"
+            self.send_bytes(200, body, ctype, [("Cache-Control", cache)])
+            return
+        if path == "/healthz":
+            self.send_bytes(200, b"ok", "text/plain; charset=utf-8", [("Cache-Control", "no-store")])
+            return
+        if path in ("/agent.md", "/agent-guide"):
+            self.send_bytes(200, agent_guide().encode("utf-8"), "text/markdown; charset=utf-8", [("Cache-Control", "no-store")])
+            return
+        if path == "/robots.txt":
+            self.send_bytes(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
+            return
+        csp = ("default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; "
+               "script-src 'self'; connect-src 'self' https://*.qiniup.com https://*.qiniu.com; "
+               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_bytes(200, state.INDEX_HTML, "text/html; charset=utf-8", [
+            ("Cache-Control", "no-store"), ("Content-Security-Policy", csp),
+            ("X-Frame-Options", "DENY"), ("X-Robots-Tag", "noindex, nofollow")])

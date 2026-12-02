@@ -1,0 +1,91 @@
+"""Entry point: CLI commands and the server loop."""
+
+import datetime
+import json
+import logging
+import os
+import sys
+import threading
+from http.server import ThreadingHTTPServer
+
+from .config import BJ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
+from .util import hash_password, log
+from .db import Store
+from . import state
+from .qiniu import load_qiniu
+from .web import Handler, compute_static_version
+from .dates import bj_now
+from .todo_text import parse_date_text
+from .todos import todo_group, todo_revert, todo_set
+from .maintenance import maintenance_loop
+from . import human_api, todo_api, images, agent_api, mail_api  # noqa: F401  (registers routes, in this order)
+
+
+def cli_todo_dates(store, args):
+    """python server.py todo-dates [--apply] | --revert <group_id>"""
+    if "--revert" in args:
+        gid = args[args.index("--revert") + 1] if args.index("--revert") + 1 < len(args) else ""
+        with store.tx() as db:
+            entries = db.execute("SELECT * FROM todo_history WHERE group_id=? ORDER BY id", (gid,)).fetchall()
+            if not entries:
+                print("没有这个迁移批次：%s" % gid)
+                return 1
+            results = todo_revert(db, SYSTEM_ACTOR, entries, todo_group())
+        for x in results:
+            print(json.dumps({k: x[k] for k in ("id", "ok", "status", "error") if k in x}, ensure_ascii=False))
+        return 0
+    apply = "--apply" in args
+    group = "migrate-" + bj_now().strftime("%Y%m%d%H%M%S")
+    n_set = n_skip = 0
+    with store.tx() as db:
+        for r in db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND due_date IS NULL ORDER BY position").fetchall():
+            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], BJ).date())
+            out = {"id": r["id"], "text": r["text"]}
+            if not p.get("due_date"):
+                n_skip += 1
+                out.update(action="skip", reason=p["reason"])
+            else:
+                n_set += 1
+                out.update(action="set", title=p["title"], due_date=p["due_date"], due_time=p["due_time"],
+                           review_note=p["review_note"])
+                if apply:
+                    changes = {"text": p["title"], "due_date": p["due_date"], "due_time": p["due_time"],
+                               "alert_minutes": 0, "source_text": r["source_text"] or r["text"]}
+                    if p["review_note"]:
+                        changes.update(needs_review=1, review_note=p["review_note"])
+                    todo_set(db, r, changes, SYSTEM_ACTOR, "migrate", group)
+            print(json.dumps(out, ensure_ascii=False))
+    print("%s：拆出日期 %d 条，未动 %d 条%s" % ("已执行" if apply else "预览（未写入）", n_set, n_skip,
+          "；回退：python server.py todo-dates --revert %s" % group if apply and n_set else ""))
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "make-auth":
+        cfg = json.loads(sys.stdin.read())
+        sys.stdout.write(json.dumps({"username": cfg["username"], "password_hash": hash_password(cfg["password"])}))
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "todo-dates":
+        state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
+        sys.exit(cli_todo_dates(state.STORE, sys.argv[2:]))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
+    state.QINIU = load_qiniu()
+    state.STATIC_VERSION = compute_static_version()
+    with open(os.path.join(STATIC_DIR, "index.html"), "rb") as fh:
+        state.INDEX_HTML = fh.read().replace(b"__V__", state.STATIC_VERSION.encode("ascii"))
+    threading.Thread(target=maintenance_loop, args=(state.STORE,), daemon=True).start()
+    server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    server.daemon_threads = True
+    log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, PUBLIC_URL,
+             "on" if state.QINIU else "off")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

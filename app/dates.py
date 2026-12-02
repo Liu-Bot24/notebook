@@ -1,0 +1,212 @@
+"""Beijing dates and times, and the RRULE subset used by repeating to-dos."""
+
+import datetime
+import re
+
+from .config import ALLDAY_REMIND, BJ, FREQ_UNIT, WD_CN, WEEKDAYS
+from .util import ApiError
+
+
+# -- dates and times (Asia/Shanghai, no DST)
+
+def bj_now():
+    return datetime.datetime.now(BJ)
+
+
+def iso_bj(dt):
+    return dt.astimezone(BJ).isoformat(timespec="seconds") if dt else None
+
+
+def to_date(s, field="due_date"):
+    if isinstance(s, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", s.strip()):
+        s = s.strip()
+        try:
+            return datetime.date(int(s[:4]), int(s[5:7]), int(s[8:]))
+        except ValueError:
+            pass
+    raise ApiError(400, "%s 必须是有效日期 YYYY-MM-DD" % field)
+
+
+def to_hm(s, field="due_time"):
+    m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)(?::00)?$", s.strip()) if isinstance(s, str) else None
+    if not m:
+        raise ApiError(400, "%s 必须是 24 小时制 HH:MM" % field)
+    return "%02d:%s" % (int(m.group(1)), m.group(2))
+
+
+def to_instant(v, field):
+    """ISO 8601 (naive = Beijing time), YYYY-MM-DD (00:00 Beijing) or Unix seconds → aware datetime in BJ."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return datetime.datetime.fromtimestamp(v, BJ)
+    if isinstance(v, str):
+        s = v.strip()
+        if re.match(r"^\d{9,11}(\.\d+)?$", s):
+            return datetime.datetime.fromtimestamp(float(s), BJ)
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+            return datetime.datetime.combine(to_date(s, field), datetime.time(0), BJ)
+        s = re.sub(r"[zZ]$", "+00:00", s.replace(" ", "T", 1))
+        try:
+            dt = datetime.datetime.fromisoformat(s)
+        except ValueError:
+            dt = None
+        if dt is not None:
+            return (dt.replace(tzinfo=BJ) if dt.tzinfo is None else dt).astimezone(BJ)
+    raise ApiError(400, "%s 必须是 ISO 8601 时间（如 2026-11-30T15:00:00+08:00）或 Unix 秒" % field)
+
+
+def due_instant(d, hm):
+    t = datetime.time(int(hm[:2]), int(hm[3:5])) if hm else datetime.time(0)
+    return datetime.datetime.combine(d, t, BJ)
+
+
+def remind_instant(d, hm, alert):
+    if alert is None:
+        return None
+    if hm:
+        return due_instant(d, hm) - datetime.timedelta(minutes=alert)
+    return due_instant(d, None) + datetime.timedelta(minutes=ALLDAY_REMIND - alert)
+
+
+# -- recurrence: RRULE subset FREQ / INTERVAL / BYDAY (weekly) / UNTIL (date)
+
+def make_rule(freq, interval=1, byday=None, until=None):
+    freq = str(freq or "").strip().upper()
+    if freq not in FREQ_UNIT:
+        raise ApiError(400, "重复频率 freq 必须是 DAILY、WEEKLY、MONTHLY 或 YEARLY")
+    if isinstance(interval, bool):
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    try:
+        iv = int(interval)
+    except (TypeError, ValueError):
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    if not 1 <= iv <= 999:
+        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+    days = None
+    if byday:
+        if freq != "WEEKLY":
+            raise ApiError(400, "BYDAY 只能和 FREQ=WEEKLY 一起用")
+        if isinstance(byday, str):
+            byday = byday.split(",")
+        if not isinstance(byday, list):
+            raise ApiError(400, "byday 必须是 [\"MO\", \"WE\"] 这样的数组")
+        days = []
+        for d in byday:
+            d = str(d).strip().upper()
+            if d not in WEEKDAYS:
+                raise ApiError(400, "byday 只能是 MO TU WE TH FR SA SU")
+            if d not in days:
+                days.append(d)
+        days.sort(key=WEEKDAYS.index)
+    u = None
+    if until:
+        m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})(?:T\d{6}Z?)?$", str(until).strip())
+        try:
+            u = datetime.date(*map(int, m.groups())) if m else None
+        except ValueError:
+            u = None
+        if u is None:
+            raise ApiError(400, "until 必须是日期 YYYY-MM-DD")
+    return {"freq": freq, "interval": iv, "byday": days, "until": u}
+
+
+def parse_rrule(s):
+    if not isinstance(s, str):
+        raise ApiError(400, "rrule 必须是字符串")
+    s = s.strip()
+    if s.upper() in FREQ_UNIT:
+        return make_rule(s)
+    if s.upper().startswith("RRULE:"):
+        s = s[6:]
+    parts = {}
+    for p in s.split(";"):
+        p = p.strip()
+        if not p:
+            continue
+        if "=" not in p:
+            raise ApiError(400, "rrule 格式错误：%s" % p)
+        k, v = p.split("=", 1)
+        parts[k.strip().upper()] = v.strip().upper()
+    extra = set(parts) - {"FREQ", "INTERVAL", "BYDAY", "UNTIL", "WKST"}
+    if extra or parts.get("WKST", "MO") != "MO":
+        raise ApiError(400, "rrule 只支持 FREQ、INTERVAL、BYDAY（仅每周）和 UNTIL")
+    return make_rule(parts.get("FREQ"), parts.get("INTERVAL", "1"), parts.get("BYDAY"), parts.get("UNTIL"))
+
+
+def rule_from_value(v):
+    if isinstance(v, dict):
+        return make_rule(v.get("freq"), v.get("interval", 1), v.get("byday"), v.get("until"))
+    return parse_rrule(v)
+
+
+def rrule_text(rule):
+    s = "FREQ=%s;INTERVAL=%d" % (rule["freq"], rule["interval"])
+    if rule["byday"]:
+        s += ";BYDAY=" + ",".join(rule["byday"])
+    if rule["until"]:
+        s += ";UNTIL=" + rule["until"].strftime("%Y%m%d")
+    return s
+
+
+def rule_public(rule):
+    return {"freq": rule["freq"].lower(), "interval": rule["interval"], "byday": rule["byday"],
+            "until": rule["until"].isoformat() if rule["until"] else None}
+
+
+def rule_label(rule):
+    f, iv = rule["freq"], rule["interval"]
+    base = {"DAILY": "每天", "WEEKLY": "每周", "MONTHLY": "每月", "YEARLY": "每年"}[f] if iv == 1 else "每%d%s" % (iv, FREQ_UNIT[f])
+    if rule["byday"]:
+        days = "、".join(WD_CN[WEEKDAYS.index(d)] for d in rule["byday"])
+        if rule["byday"] == list(WEEKDAYS[:5]):
+            days = "工作日"
+        base = ("每周" + days if days != "工作日" else "工作日") if iv == 1 else ("每%d周的周%s" % (iv, days))
+    if rule["until"]:
+        base += "，到 %d月%d日" % (rule["until"].month, rule["until"].day)
+    return base
+
+
+def _safe_date(y, m, d):
+    try:
+        return datetime.date(y, m, d)
+    except (ValueError, OverflowError):
+        return None
+
+
+def occurrences(start, rule, stop=None):
+    """Occurrence dates on or after `start` (RFC 5545 semantics: months without the day are skipped)."""
+    ends = [d for d in (rule["until"], stop) if d is not None]
+    end = min(ends) if ends else None
+    f, iv = rule["freq"], rule["interval"]
+    for i in range(20000):
+        try:
+            if f == "DAILY":
+                cands = [start + datetime.timedelta(days=i * iv)]
+            elif f == "WEEKLY" and rule["byday"]:
+                wk = start - datetime.timedelta(days=start.weekday()) + datetime.timedelta(weeks=i * iv)
+                cands = [wk + datetime.timedelta(days=WEEKDAYS.index(d)) for d in rule["byday"]]
+            elif f == "WEEKLY":
+                cands = [start + datetime.timedelta(weeks=i * iv)]
+            elif f == "MONTHLY":
+                k = start.month - 1 + i * iv
+                if start.year + k // 12 > 9999:
+                    return
+                cands = [_safe_date(start.year + k // 12, k % 12 + 1, start.day)]
+            else:
+                if start.year + i * iv > 9999:
+                    return
+                cands = [_safe_date(start.year + i * iv, start.month, start.day)]
+        except OverflowError:
+            return
+        for d in cands:
+            if d is None or d < start:
+                continue
+            if end is not None and d > end:
+                return
+            yield d
+
+
+def next_occurrence(due, rule, min_date):
+    for d in occurrences(due, rule):
+        if d > due and d >= min_date:
+            return d
+    return None

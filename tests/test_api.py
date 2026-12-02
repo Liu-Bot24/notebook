@@ -15,7 +15,8 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import server  # noqa: E402
+from app import config, dates, todo_api, todo_text, util  # noqa: E402
+from app import db as app_db  # noqa: E402
 
 PASS = "test-only-password"
 
@@ -71,7 +72,7 @@ def check(cond, msg):
 def main():
     tmp = tempfile.mkdtemp(prefix="nbtest-")
     with open(os.path.join(tmp, "auth.json"), "w", encoding="utf-8") as fh:
-        json.dump({"username": "tester", "password_hash": server.hash_password(PASS, 1000)}, fh)
+        json.dump({"username": "tester", "password_hash": util.hash_password(PASS, 1000)}, fh)
     port = free_port()
     env = dict(os.environ, NOTEBOOK_DATA_DIR=tmp, NOTEBOOK_PORT=str(port), NOTEBOOK_COOKIE_SECURE="0",
                NOTEBOOK_PUBLIC_URL="http://127.0.0.1:%d" % port,
@@ -199,7 +200,7 @@ def run(base):
     st, vs2, _ = me.call("GET", "/api/docs/%s/versions" % n1["id"])
     check(len(vs2["versions"]) == len(vs["versions"]) + 1, "restore backs up current first")
     st, up, _ = ag.call("POST", "/api/agent/images/upload-token", {"mime": "image/png", "size": 100})
-    check(st == 200 and server.IMAGE_KEY_RE.match(up["key"]) and up["token"].startswith("AKtest:"), "agent upload token")
+    check(st == 200 and config.IMAGE_KEY_RE.match(up["key"]) and up["token"].startswith("AKtest:"), "agent upload token")
     st, up, _ = me.call("POST", "/api/images/upload-token", {"mime": "text/html", "size": 100})
     check(st == 400, "non-image mime rejected")
     st, _, hdr = me.call("GET", "/img/" + up_key(me))
@@ -314,7 +315,7 @@ def run(base):
 def units():
     print("todo units")
     import datetime as dt
-    p = server.parse_date_text
+    p = todo_text.parse_date_text
     ref = dt.date(2026, 11, 29)
     r = p("11月30日（周一）交物业费", ref)
     check(r == {"due_date": "2026-11-30", "due_time": None, "title": "交物业费", "review_note": None}, "parse date + weekday")
@@ -327,17 +328,17 @@ def units():
     check("相对日期" in p("明天买菜", ref)["reason"], "relative dates untouched")
     check(p("11月30日和12月1日都要去", ref)["reason"] == "有不止一个日期", "two dates untouched")
     check(p("提醒我11月30日交物业费", ref)["title"] == "提醒我 交物业费", "date in the middle")
-    rule = server.make_rule("MONTHLY", 1)
-    occ = list(server.occurrences(dt.date(2026, 1, 31), rule, dt.date(2026, 6, 30)))
+    rule = dates.make_rule("MONTHLY", 1)
+    occ = list(dates.occurrences(dt.date(2026, 1, 31), rule, dt.date(2026, 6, 30)))
     check([d.isoformat() for d in occ] == ["2026-01-31", "2026-03-31", "2026-05-31"], "monthly on 31st skips short months (RFC 5545)")
-    rule = server.parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,MO")
-    check(server.rrule_text(rule) == "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE" and server.rule_label(rule) == "每2周的周一、三", "rrule normalised + label")
-    occ = list(server.occurrences(dt.date(2026, 12, 2), rule, dt.date(2026, 12, 31)))
+    rule = dates.parse_rrule("FREQ=WEEKLY;INTERVAL=2;BYDAY=WE,MO")
+    check(dates.rrule_text(rule) == "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE" and dates.rule_label(rule) == "每2周的周一、三", "rrule normalised + label")
+    occ = list(dates.occurrences(dt.date(2026, 12, 2), rule, dt.date(2026, 12, 31)))
     check([d.isoformat() for d in occ] == ["2026-12-02", "2026-12-14", "2026-12-16", "2026-12-28", "2026-12-30"], "biweekly BYDAY expansion")
-    check(server.next_occurrence(dt.date(2026, 11, 1), server.make_rule("DAILY"), dt.date(2026, 11, 29)) == dt.date(2026, 11, 29), "missed days skipped")
-    line = server.ics_fold("SUMMARY:" + "交物业费" * 20)
+    check(dates.next_occurrence(dt.date(2026, 11, 1), dates.make_rule("DAILY"), dt.date(2026, 11, 29)) == dt.date(2026, 11, 29), "missed days skipped")
+    line = todo_api.ics_fold("SUMMARY:" + "交物业费" * 20)
     check(all(len(x.encode()) <= 75 for x in line.split("\r\n")), "ics folding by octets")
-    check(server.ics_duration(-30) == "-PT30M" and server.ics_duration(540) == "PT9H" and server.ics_duration(-900) == "-PT15H", "ics durations")
+    check(todo_api.ics_duration(-30) == "-PT30M" and todo_api.ics_duration(540) == "PT9H" and todo_api.ics_duration(-900) == "-PT15H", "ics durations")
 
 
 def structured(base, tmp, env):
@@ -345,7 +346,7 @@ def structured(base, tmp, env):
     import sqlite3
     me = Client(base)
     me.call("POST", "/api/login", {"username": "tester", "password": PASS})
-    today = server.bj_now().date()
+    today = dates.bj_now().date()
     tomorrow = today + dt.timedelta(days=1)
 
     def T(d):
@@ -740,12 +741,12 @@ def mail(base, tmp):
     print("legacy connection migration")
     db = sqlite3.connect(os.path.join(tmp, "notebook.db"))
     db.execute("INSERT INTO connections(id, token_hash, name, created_at) VALUES('legacyconn000001', ?, 'Old Codex', 0)",
-               (server.sha256_hex("nbk_legacy"),))
+               (util.sha256_hex("nbk_legacy"),))
     db.commit()
     db.close()
     st, r, _ = Client(base, "nbk_legacy").call("GET", "/api/agent/me")
     check(st == 200 and r["agent"]["handle"] == "old-codex", "pre-identity token gets an agent on first use")
-    store = server.Store(os.path.join(tmp, "mig.db"))
+    store = app_db.Store(os.path.join(tmp, "mig.db"))
     store.conn.execute("INSERT INTO connections(id, token_hash, name, created_at) VALUES('c1', 'h1', 'Codex', 0)")
     store.conn.execute("INSERT INTO connections(id, token_hash, name, created_at, revoked_at) VALUES('c2', 'h2', 'Gone', 0, 1)")
     store.migrate_mail()

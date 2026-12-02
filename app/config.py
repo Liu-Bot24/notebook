@@ -1,0 +1,62 @@
+"""Paths, environment settings and limits."""
+
+import datetime
+import os
+import re
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+DATA_DIR = os.environ.get("NOTEBOOK_DATA_DIR", os.path.join(BASE_DIR, "data"))
+AUTH_FILE = os.environ.get("NOTEBOOK_AUTH_FILE", os.path.join(DATA_DIR, "auth.json"))
+QINIU_FILE = os.environ.get("NOTEBOOK_QINIU_FILE", os.path.join(DATA_DIR, "qiniu.json"))
+LISTEN_HOST = os.environ.get("NOTEBOOK_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.environ.get("NOTEBOOK_PORT", "4327"))
+PUBLIC_URL = os.environ.get("NOTEBOOK_PUBLIC_URL", "http://127.0.0.1:%d" % LISTEN_PORT).rstrip("/")
+COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1") == "1"
+COOKIE_NAME = "__Host-nb_session" if COOKIE_SECURE else "nb_session"
+
+SESSION_TTL = 180 * 86400
+SESSION_RENEW_AFTER = 86400
+SHARE_TTL = 30 * 60
+MAX_VERSIONS = 30
+TRASH_TTL = 30 * 86400
+BACKUP_KEEP = 7
+MAX_BODY = 8 * 1024 * 1024
+MAX_CONTENT = 2 * 1024 * 1024
+MAX_TITLE = 300
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+IMAGE_URL_TTL = 2 * 3600
+PAD_ID = "pad"
+TODO_SCOPE = "todos"  # pseudo doc id that grants a connection access to the to-do list
+MAX_TODO_TEXT = 500
+HUMAN = "human"
+HUMAN_NAME = "我"
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+BJ_OFFSET = 8 * 3600
+IMAGE_TYPES = {
+    "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+    "image/heic": "heic", "image/heif": "heif", "image/avif": "avif", "image/bmp": "bmp",
+}
+IMAGE_TOKEN_RE = re.compile(r"!\[[^\]\n]*\]\(nbimg:([A-Za-z0-9/._-]+)\)")
+IMAGE_KEY_RE = re.compile(r"^n/\d{4}/\d{2}/[0-9a-f]{32}\.[a-z0-9]{2,5}$")
+
+
+TODO_ITEM = {"id": TODO_SCOPE, "kind": TODO_SCOPE, "title": "提醒"}
+TODO_LIVE = "deleted_at IS NULL AND archived_at IS NULL"
+TID = "(?P<tid>[0-9a-f]{16})"
+TZ_NAME = "Asia/Shanghai"
+BJ = datetime.timezone(datetime.timedelta(hours=8))
+ALLDAY_REMIND = 9 * 60          # all-day items remind relative to 09:00 on the due date
+MAX_TODO_NOTES = 5000
+MAX_SOURCE_TEXT = 2000
+MAX_ALERT = 28 * 1440
+MAX_BATCH = 200
+HISTORY_TTL = 180 * 86400
+TODO_SNAP = ("text", "notes", "due_date", "due_time", "rrule", "alert_minutes", "source", "source_text",
+             "needs_review", "review_note", "external_ids", "done_at", "archived_at", "deleted_at", "series_id")
+PUBLIC_NAME = {"text": "title"}
+WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+WD_CN = "一二三四五六日"
+FREQ_UNIT = {"DAILY": "天", "WEEKLY": "周", "MONTHLY": "个月", "YEARLY": "年"}
+EXT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+SYSTEM_ACTOR = ("system", "日期整理")

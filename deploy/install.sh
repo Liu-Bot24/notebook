@@ -11,15 +11,20 @@ id notebook >/dev/null 2>&1 || useradd --system --no-create-home --shell /sbin/n
 
 install -d -m 755 /opt/notebook
 install -m 644 "$SRC/server.py" /opt/notebook/server.py.new
-rm -rf /opt/notebook/static.new
-cp -r "$SRC/static" /opt/notebook/static.new
-find /opt/notebook/static.new -type d -exec chmod 755 {} + && find /opt/notebook/static.new -type f -exec chmod 644 {} +
-/usr/local/bin/python3 -I -B -c "import ast,sys; ast.parse(open('/opt/notebook/server.py.new').read())"
+for d in app static; do
+  rm -rf "/opt/notebook/$d.new"
+  cp -r "$SRC/$d" "/opt/notebook/$d.new"
+  find "/opt/notebook/$d.new" -name __pycache__ -prune -exec rm -rf {} +
+  find "/opt/notebook/$d.new" -type d -exec chmod 755 {} + && find "/opt/notebook/$d.new" -type f -exec chmod 644 {} +
+done
+/usr/local/bin/python3 -I -B -c "import ast,glob; [ast.parse(open(f).read(), f) for f in ['/opt/notebook/server.py.new'] + glob.glob('/opt/notebook/app.new/*.py')]"
 mv -f /opt/notebook/server.py.new /opt/notebook/server.py
-rm -rf /opt/notebook/static.old
-[ -d /opt/notebook/static ] && mv /opt/notebook/static /opt/notebook/static.old
-mv /opt/notebook/static.new /opt/notebook/static
-rm -rf /opt/notebook/static.old
+for d in app static; do
+  rm -rf "/opt/notebook/$d.old"
+  [ -d "/opt/notebook/$d" ] && mv "/opt/notebook/$d" "/opt/notebook/$d.old"
+  mv "/opt/notebook/$d.new" "/opt/notebook/$d"
+  rm -rf "/opt/notebook/$d.old"
+done
 
 install -d -o notebook -g notebook -m 700 /var/lib/notebook
 install -d -o notebook -g notebook -m 700 /etc/notebook

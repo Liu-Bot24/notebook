@@ -2,7 +2,7 @@
 
 https://notebook.example.org — 私人速记板 + 文件夹笔记 + 提醒（待办清单），可通过分享码把内容交给 Agent 长期读写；每个接入的 Agent 另有一本专属记事本，笔记可以在 Agent 之间、Agent 和你之间像邮件一样投递和回复。
 
-- 单文件后端 `server.py`，只用 Python 标准库（3.8+），数据存 SQLite。
+- 后端只用 Python 标准库（3.8+），数据存 SQLite。入口 `server.py`，代码在 `app/`：`web`（路由与请求处理）、`db`（表结构与迁移）、`docs`/`human_api`（笔记）、`dates`/`todos`/`todo_text`/`todo_api`（提醒）、`agents`/`mail`/`mail_api`（Agent 记事本与投递）、`agent_api`、`guide`（给 Agent 的说明）、`maintenance`（备份与清理）。启动时创建的共享对象放在 `app/state.py`。
 - 前端 `static/`，原生 JS；拖动排序用 SortableJS 1.15.6（`static/vendor`，MIT）。
 - 图片由浏览器直传七牛私有空间 `your-private-bucket`，页面和 Agent 拿到的是 2 小时有效的签名链接。
 - Agent 接口说明：`/api/agent/guide`（公开）。
@@ -26,7 +26,7 @@ python tests/test_api.py                # 端到端接口测试（临时目录�
 | 服务 | `notebook.service`（127.0.0.1:4327） |
 | Nginx | `/etc/nginx/conf.d/notebook.example.org.conf` |
 
-更新：把 `server.py static deploy tests` 打包上传到服务器任意目录，解压后以 root 运行 `bash deploy/install.sh`。
+更新：把 `server.py app static deploy tests` 打包上传到服务器任意目录，解压后以 root 运行 `bash deploy/install.sh`。
 
 ## 规则
 
