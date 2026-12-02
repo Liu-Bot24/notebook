@@ -107,8 +107,14 @@ def calendar_info(db):
 
 # -- routes (specific paths first; item routes only match 16-hex ids)
 
-@route("GET", "/api/todos")
-@route("GET", "/api/agent/todos", auth="agent")
+def todo_route(method, suffix=""):
+    def register(fn):
+        route(method, "/api/agent/todos" + suffix, auth="agent")(fn)
+        return route(method, "/api/todos" + suffix)(fn)
+    return register
+
+
+@todo_route("GET")
 def r_todos(req, body):
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -122,8 +128,7 @@ def r_todos(req, body):
         return out
 
 
-@route("GET", "/api/todos/archived")
-@route("GET", "/api/agent/todos/archived", auth="agent")
+@todo_route("GET", "/archived")
 def r_todos_archived(req, body):
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -131,8 +136,7 @@ def r_todos_archived(req, body):
         return {"items": [todo_public(r) for r in rows]}
 
 
-@route("GET", "/api/todos/deleted")
-@route("GET", "/api/agent/todos/deleted", auth="agent")
+@todo_route("GET", "/deleted")
 def r_todos_deleted(req, body):
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -140,8 +144,7 @@ def r_todos_deleted(req, body):
         return {"items": [todo_public(r) for r in rows], "keep_days": TRASH_TTL // 86400}
 
 
-@route("GET", "/api/todos/changes")
-@route("GET", "/api/agent/todos/changes", auth="agent")
+@todo_route("GET", "/changes")
 def r_todo_changes(req, body):
     try:
         since = int((req.query.get("since") or ["0"])[0])
@@ -163,8 +166,7 @@ def r_todo_changes(req, body):
                 "timezone": TZ_NAME, "now": iso_bj(n)}
 
 
-@route("GET", "/api/todos/due")
-@route("GET", "/api/agent/todos/due", auth="agent")
+@todo_route("GET", "/due")
 def r_todo_due(req, body):
     n = bj_now()
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
@@ -205,8 +207,7 @@ def r_todo_due(req, body):
     return {"items": entries, "from": iso_bj(frm), "to": iso_bj(to), "field": field, "timezone": TZ_NAME}
 
 
-@route("GET", "/api/todos/lookup")
-@route("GET", "/api/agent/todos/lookup", auth="agent")
+@todo_route("GET", "/lookup")
 def r_todo_lookup(req, body):
     system = (req.query.get("system") or [""])[0]
     ext = (req.query.get("external_id") or [""])[0]
@@ -218,8 +219,7 @@ def r_todo_lookup(req, body):
         return {"items": [todo_public(r) for r in rows if ext_ids(r["external_ids"]).get(system) == ext]}
 
 
-@route("GET", "/api/todos/history")
-@route("GET", "/api/agent/todos/history", auth="agent")
+@todo_route("GET", "/history")
 def r_todo_history_all(req, body):
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
     try:
@@ -246,8 +246,7 @@ def r_todo_history_all(req, body):
         return {"items": [history_public(e) for e in rows]}
 
 
-@route("POST", "/api/todos")
-@route("POST", "/api/agent/todos", auth="agent")
+@todo_route("POST")
 def r_todo_create(req, body):
     many = "items" in body
     if many:
@@ -266,8 +265,7 @@ def r_todo_create(req, body):
     return {"items": items, "group_id": group} if many else items[0]
 
 
-@route("POST", "/api/todos/batch")
-@route("POST", "/api/agent/todos/batch", auth="agent")
+@todo_route("POST", "/batch")
 def r_todo_batch(req, body):
     ops = body.get("ops")
     if not isinstance(ops, list) or not ops or len(ops) > MAX_BATCH:
@@ -317,8 +315,7 @@ def r_todo_batch(req, body):
     return {"group_id": group, "results": results, "ok_count": ok_n, "error_count": len(results) - ok_n}
 
 
-@route("POST", "/api/todos/revert")
-@route("POST", "/api/agent/todos/revert", auth="agent")
+@todo_route("POST", "/revert")
 def r_todo_revert(req, body):
     with state.STORE.tx() as db:
         actor = todo_actor(req, db)
@@ -338,8 +335,7 @@ def r_todo_revert(req, body):
     return {"group_id": group, "results": results}
 
 
-@route("POST", "/api/todos/archive-done")
-@route("POST", "/api/agent/todos/archive-done", auth="agent")
+@todo_route("POST", "/archive-done")
 def r_todo_archive_done(req, body):
     group = todo_group()
     with state.STORE.tx() as db:
@@ -351,8 +347,7 @@ def r_todo_archive_done(req, body):
     return {"ok": True, "archived": len(rows), "group_id": group}
 
 
-@route("POST", "/api/todos/reorder")
-@route("POST", "/api/agent/todos/reorder", auth="agent")
+@todo_route("POST", "/reorder")
 def r_todo_reorder(req, body):
     ids = list(dict.fromkeys(id_list(body)))
     with state.STORE.tx() as db:
@@ -402,8 +397,7 @@ def r_calendar_feed(req, body, token):
                    [("Cache-Control", "no-store, private"), ("Content-Disposition", 'inline; filename="reminders.ics"')])
 
 
-@route("GET", "/api/todos/" + TID)
-@route("GET", "/api/agent/todos/" + TID, auth="agent")
+@todo_route("GET", "/" + TID)
 def r_todo_get(req, body, tid):
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -413,8 +407,7 @@ def r_todo_get(req, body, tid):
         return todo_public(r)
 
 
-@route("GET", "/api/todos/" + TID + "/history")
-@route("GET", "/api/agent/todos/" + TID + "/history", auth="agent")
+@todo_route("GET", "/" + TID + "/history")
 def r_todo_history(req, body, tid):
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -422,8 +415,7 @@ def r_todo_history(req, body, tid):
         return {"items": [history_public(e) for e in rows]}
 
 
-@route("PATCH", "/api/todos/" + TID)
-@route("PATCH", "/api/agent/todos/" + TID, auth="agent")
+@todo_route("PATCH", "/" + TID)
 def r_todo_update(req, body, tid):
     with state.STORE.tx() as db:
         actor = todo_actor(req, db)
@@ -434,8 +426,7 @@ def r_todo_update(req, body, tid):
         return out
 
 
-@route("DELETE", "/api/todos/" + TID)
-@route("DELETE", "/api/agent/todos/" + TID, auth="agent")
+@todo_route("DELETE", "/" + TID)
 def r_todo_delete(req, body, tid):
     with state.STORE.tx() as db:
         actor = todo_actor(req, db)
@@ -443,8 +434,7 @@ def r_todo_delete(req, body, tid):
         return {"ok": True, "item": todo_public(row)}
 
 
-@route("POST", "/api/todos/" + TID + "/restore")
-@route("POST", "/api/agent/todos/" + TID + "/restore", auth="agent")
+@todo_route("POST", "/" + TID + "/restore")
 def r_todo_restore(req, body, tid):
     with state.STORE.tx() as db:
         actor = todo_actor(req, db)
