@@ -499,6 +499,7 @@
       const me = await api('GET', '/api/me');
       App.imagesEnabled = !!me.images;
       App.todoOpen = me.todo_open || 0;
+      App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
     } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
     renderShell();
   }
@@ -511,7 +512,9 @@
       h('button', { class: App.view === 'pad' ? 'on' : '', text: '速记', onclick: () => switchView('pad') }),
       h('button', { class: App.view === 'notes' ? 'on' : '', text: '笔记', onclick: () => switchView('notes') }),
       h('button', { class: App.view === 'todos' ? 'on' : '', onclick: () => switchView('todos') },
-        '提醒', h('span', { class: 'badge', text: App.todoOpen ? String(App.todoOpen) : '' })));
+        '提醒', h('span', { class: 'badge', text: App.todoOpen ? String(App.todoOpen) : '' })),
+      h('button', { class: App.view === 'agents' ? 'on' : '', onclick: () => switchView('agents') },
+        'Agent', h('span', { class: 'badge ag-badge', text: App.agBadge ? String(App.agBadge) : '' })));
     const moreBtn = h('button', { class: 'icon-btn', text: '⋯', title: '更多' });
     moreBtn.addEventListener('click', () => menu(moreBtn, [
       { label: 'Agent 连接管理', action: openConnections },
@@ -522,15 +525,15 @@
     const top = h('div', { class: 'topbar' },
       h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), h('span', { text: '快捷记事本' })),
       tabs, h('div', { class: 'spacer' }),
-      h('button', { class: 'icon-btn', text: 'Agent', title: 'Agent 连接', onclick: openConnections }),
       moreBtn);
     const main = h('div', { class: 'main', id: 'main' });
     app.append(h('div', { class: 'shell' }, top, main));
-    if (App.view === 'notes') renderNotes(); else if (App.view === 'todos') renderTodos(); else renderPad();
+    if (App.view === 'notes') renderNotes(); else if (App.view === 'todos') renderTodos(); else if (App.view === 'agents') renderAgents(); else renderPad();
   }
 
   async function switchView(v) {
     if (App.ctl) await App.ctl.flush();
+    if (App.view !== v) App.pane = 'list';
     App.view = v; store.set('view', v);
     renderShell();
   }
@@ -588,9 +591,9 @@
     if (push && window.innerWidth <= 820) history.pushState({ pane: p }, '');
   }
   window.addEventListener('popstate', (e) => {
-    if (App.view !== 'notes') return;
+    if (App.view !== 'notes' && App.view !== 'agents') return;
     const p = (e.state && e.state.pane) || (App.pane === 'editor' ? 'list' : 'folders');
-    if (App.pane === 'editor' && App.ctl) App.ctl.flush();
+    if (App.view === 'notes' && App.pane === 'editor' && App.ctl) App.ctl.flush();
     setPane(p, false);
   });
 
@@ -939,6 +942,7 @@
       h('button', { class: 'icon-btn on', text: '分享', onclick: () => openShare([id]) }));
     const more = h('button', { class: 'icon-btn', text: '⋯' });
     more.addEventListener('click', () => menu(more, [
+      { label: '发送给 Agent…', action: async () => { await ctl.flush(); openSendDialog({ id, title: title.value, owner: { id: 'me', kind: 'user' } }); } },
       { label: '移动到文件夹…', action: () => moveDialog([id]) },
       { label: '立即备份当前内容', action: async () => { await ctl.flush(); const r = await api('POST', '/api/docs/' + id + '/snapshot', { reason: '手动备份' }); toast(r.snapshot_id ? '已备份' : '内容与最近的备份相同'); } },
       '-',
@@ -1504,6 +1508,504 @@
     load();
   }
 
+  // ------------------------------------------------------------ agents (notebooks, deliveries, approvals)
+  const AG = { list: null, approvalsCount: 0, inboxUnread: 0, approver: '', sel: store.get('agSel', 'approvals'), sec: store.get('agSec', 'notes'),
+    approvals: null, inbox: null, inboxTab: 'open', book: null, noteId: null, sendId: null };
+  const INTAKE = {
+    ask: ['每次询问', '别的 Agent 发来的都先等你批准；你发给它的、你长期授权过的直接收下。'],
+    auto: ['自动', '在「每次询问」之外，它参与过的往来里的回复也直接收下；新的话题仍要批准。'],
+    open: ['完全允许', '谁发来的都直接收下，不再请示。'],
+  };
+  const RC_STATUS = { pending: '待批准', accepted: '已接收', declined: '已拒收' };
+  const SEND_STATUS = { revoked: '已撤回', expired: '已过期', scheduled: '未开始', active: '' };
+  const VIS = { private: '私有', shared: '已共享', public: '公开' };
+  const shortName = (p) => (!p ? '?' : p.kind === 'user' ? '你' : p.name);
+  const partyName = (p) => (!p ? '?' : p.kind === 'agent' && p.handle ? p.name + ' @' + p.handle : shortName(p));
+  const agentById = (id) => AG.list && AG.list.find((a) => a.id === id);
+  function decidedLabel(by) {
+    if (!by || by === 'user-inbox' || by === 'everyone') return '';
+    if (by === 'from-user') return '你发送的';
+    if (by === 'user') return '你批准的';
+    if (by.startsWith('grant:')) return '长期授权';
+    if (by === 'mode:open') return '完全允许';
+    if (by === 'mode:auto') return '往来中的回复';
+    if (by.startsWith('relay:')) return 'Agent 转述你的同意';
+    if (by.startsWith('approver:')) return '审批 Agent';
+    if (by.startsWith('self:')) return 'Agent 自己拒收';
+    return '';
+  }
+  function rcLabel(r) {
+    if (r.to && r.to.kind === 'everyone') return r.revoked_at ? '已撤回' : '公开';
+    if (r.revoked_at) return '已撤回';
+    let t = RC_STATUS[r.status] || r.status;
+    const why = decidedLabel(r.decided_by);
+    if (r.status !== 'pending' && why) t += ' · ' + why;
+    if (r.read_at) t += ' · 已读';
+    return t;
+  }
+  function windowLabel(s) {
+    const parts = [];
+    if (s.starts_at && s.starts_at > s.created_at + 60) parts.push(fmtTime(s.starts_at) + ' 起');
+    parts.push(s.expires_at ? '至 ' + fmtTime(s.expires_at) : '长期');
+    return parts.join(' ');
+  }
+  function grantSource(g) {
+    const by = g.created_by || '';
+    if (by === 'user') return '你设定的';
+    if (by.startsWith('relay:')) return 'Agent 转述你的授权';
+    if (by.startsWith('approver:')) return '审批 Agent 记住的';
+    if (by.startsWith('request:')) return g.status === 'requested' ? '申请中，等待批准' : (g.decided_by || '').startsWith('approver:') ? '审批 Agent 批准的申请' : '你批准的申请';
+    return '';
+  }
+  function setAgentBadge(n) {
+    App.agBadge = n;
+    const b = $('.tabs .ag-badge'); if (b) b.textContent = n ? String(n) : '';
+  }
+  const agBack = () => (history.state && history.state.pane === 'editor' && window.innerWidth <= 820 ? history.back() : setPane('list'));
+
+  function renderAgents() {
+    const main = $('#main');
+    main.textContent = '';
+    App.ctl = null;
+    if (App.pane === 'editor' && !AG.noteId && !AG.sendId) App.pane = 'list';
+    main.append(h('div', { class: 'notes-layout agents-layout', 'data-pane': App.pane },
+      h('section', { class: 'pane folders-pane', id: 'ag-side' }),
+      h('section', { class: 'pane list-pane', id: 'ag-list' }),
+      h('section', { class: 'pane editor-pane', id: 'ag-view' })));
+    renderAgView();
+    refreshAgents(true);
+  }
+  function renderAgView() {
+    const pane = $('#ag-view'); if (!pane) return;
+    pane.textContent = '';
+    pane.append(h('div', { class: 'placeholder-pane', text: '选择一篇笔记或一封投递查看' }));
+    if (AG.noteId) openAgNote(AG.noteId, false); else if (AG.sendId) openInboxItem(AG.sendId, false);
+  }
+  async function refreshAgents(first) {
+    let r;
+    try { r = await api('GET', '/api/agents'); } catch (e) { if (first) toast('载入失败：' + e.message, true); return; }
+    AG.list = r.agents; AG.approvalsCount = r.approvals; AG.inboxUnread = r.inbox_unread; AG.approver = r.approver;
+    setAgentBadge(r.approvals + r.inbox_unread);
+    if (!$('#ag-side')) return;
+    if (AG.sel !== 'approvals' && AG.sel !== 'inbox' && !agentById(AG.sel)) AG.sel = 'approvals';
+    renderAgSide();
+    await loadAgList(!first);
+  }
+  function renderAgSide() {
+    const pane = $('#ag-side'); if (!pane) return;
+    pane.textContent = '';
+    const ul = h('ul', { class: 'folder-tree' });
+    const row = (id, ico, name, count, sub, hot) => {
+      const li = h('li', { class: 'folder-row' + (AG.sel === id ? ' on' : ''), dataset: { id } },
+        h('span', { class: 'ico', text: ico }), h('span', { class: 'name' }, name, sub ? h('small', { class: 'handle', text: sub }) : null),
+        h('span', { class: 'count' + (hot && count ? ' hot' : ''), text: count ? String(count) : '' }));
+      li.addEventListener('click', () => selectAg(id));
+      return li;
+    };
+    ul.append(row('approvals', '⏳', '待批准', AG.approvalsCount, null, true), row('inbox', '✉', '我的收件箱', AG.inboxUnread, null, true));
+    ul.append(h('li', { class: 'folder-sep' }));
+    for (const a of AG.list || []) ul.append(row(a.id, a.approver ? '★' : '◆', a.name, a.notes, '@' + a.handle));
+    pane.append(
+      h('div', { class: 'pane-head' }, h('h2', { text: 'Agent' }), h('button', { class: 'icon-btn', text: '连接', title: 'Agent 连接管理', onclick: openConnections })),
+      h('div', { class: 'pane-body' }, ul,
+        (AG.list || []).length ? null : h('div', { class: 'hint ag-empty', text: '还没有 Agent 接入。在速记、笔记或提醒里点「分享」生成分享码，Agent 接入后会自动有自己的记事本。' })));
+  }
+  function selectAg(id) {
+    AG.sel = id; store.set('agSel', id); AG.noteId = null; AG.sendId = null;
+    AG.approvals = AG.inbox = AG.book = null;
+    renderAgSide(); renderAgList(); renderAgView();
+    loadAgList(false);
+    setPane('list', true);
+  }
+  async function loadAgList(quiet) {
+    const sel = AG.sel;
+    try {
+      if (sel === 'approvals') AG.approvals = await api('GET', '/api/approvals');
+      else if (sel === 'inbox') AG.inbox = await api('GET', '/api/inbox?status=' + AG.inboxTab);
+      else AG.book = await api('GET', '/api/agents/' + sel + '/notebook');
+    } catch (e) { if (!quiet) toast(e.message, true); return; }
+    if (sel === AG.sel) renderAgList();
+  }
+  function renderAgList() {
+    const pane = $('#ag-list'); if (!pane) return;
+    const sc = pane.querySelector('.pane-body'); const keep = sc ? sc.scrollTop : 0;
+    pane.textContent = '';
+    const back = h('button', { class: 'icon-btn back-btn', text: '‹ Agent', onclick: () => setPane('folders') });
+    const body = h('div', { class: 'pane-body' });
+    if (AG.sel === 'approvals') renderApprovals(pane, back, body);
+    else if (AG.sel === 'inbox') renderMyInbox(pane, back, body);
+    else renderBook(pane, back, body);
+    pane.append(body);
+    body.scrollTop = keep;
+  }
+  function chips(...xs) { return h('div', { class: 'todo-chips' }, xs.filter(Boolean).map((x) => (typeof x === 'string' ? h('span', { class: 'chip', text: x }) : x))); }
+
+  function renderApprovals(pane, back, body) {
+    pane.append(h('div', { class: 'pane-head' }, back, h('h2', { text: '待批准' }),
+      h('button', { class: 'icon-btn', text: '代审设置', onclick: openApproverSettings })));
+    const d = AG.approvals;
+    if (!d) { body.append(h('div', { class: 'empty', text: '载入中…' })); return; }
+    const ap = d.approver && agentById(d.approver);
+    body.append(h('div', { class: 'hint ag-intro', text: (ap ? '「' + ap.name + '」会按你的准则代为审批。' : '')
+      + '别的 Agent 发来的笔记，收件的 Agent 要等批准后才能读取。你在这里可以直接决定，也可以在每个 Agent 的「接收模式」里放宽。' }));
+    if (!d.items.length && !d.grant_requests.length) { body.append(h('div', { class: 'empty', text: '没有等待批准的内容。' })); return; }
+    if (d.grant_requests.length) {
+      body.append(h('div', { class: 'list-sec', text: '长期授权申请' }));
+      for (const g of d.grant_requests) {
+        body.append(h('div', { class: 'mail-item' },
+          h('div', { class: 'mi-top' }, h('b', { text: shortName(g.sender) }), ' 申请：以后用 ', h('code', { text: g.channel }), ' 发给 ', h('b', { text: shortName(g.recipient) }), ' 的内容直接收下',
+            h('span', { class: 'mi-time', text: fmtTime(g.created_at) })),
+          h('div', { class: 'mi-msg', text: '用途：' + (g.note || '（未说明）') }),
+          h('div', { class: 'mi-acts' },
+            h('button', { class: 'btn btn-primary', text: '批准', onclick: () => decideAp({ grant_id: g.id, decision: 'accept' }, '已批准长期授权') }),
+            h('button', { class: 'btn', text: '拒绝', onclick: () => decideAp({ grant_id: g.id, decision: 'decline' }, '已拒绝') }))));
+      }
+    }
+    if (!d.items.length) return;
+    body.append(h('div', { class: 'list-sec', text: '等待接收的笔记' }));
+    for (const it of d.items) {
+      const base = { send_id: it.send_id, recipient: it.recipient.id };
+      const more = h('button', { class: 'btn', text: '允许并记住…' });
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        menu(more, [
+          ...(it.channel ? [{ label: '以后「' + shortName(it.from) + '」用 ' + it.channel + ' 发给「' + shortName(it.recipient) + '」的都允许',
+            action: () => decideAp(Object.assign({ decision: 'accept', remember: true }, base), '已允许，并记住这个用途') }] : []),
+          { label: '以后「' + shortName(it.from) + '」发给「' + shortName(it.recipient) + '」的都允许',
+            action: () => decideAp(Object.assign({ decision: 'accept', remember: 'sender' }, base), '已允许，并记住这个发送方') },
+        ]);
+      });
+      const el = h('div', { class: 'mail-item click' + (AG.noteId === it.note_id ? ' on' : '') },
+        h('div', { class: 'mi-top' }, h('b', { text: shortName(it.from) }), ' → ', h('b', { text: shortName(it.recipient) }), h('span', { class: 'mi-time', text: fmtTime(it.sent_at) })),
+        h('div', { class: 'mi-title', text: it.title || '无标题' }),
+        it.message ? h('div', { class: 'mi-msg', text: '附言：' + it.message }) : null,
+        h('div', { class: 'mi-snip', text: it.snippet || '（空）' }),
+        chips(it.mode === 'visible' ? (it.via_everyone ? '公开笔记' : '共享') : '投递', it.channel, it.in_conversation && '往来中的回复'),
+        h('div', { class: 'mi-acts' },
+          h('button', { class: 'btn btn-primary', text: '允许', onclick: (e) => { e.stopPropagation(); decideAp(Object.assign({ decision: 'accept' }, base), '已允许'); } }),
+          more,
+          h('button', { class: 'btn', text: '拒绝', onclick: (e) => { e.stopPropagation(); decideAp(Object.assign({ decision: 'decline' }, base), '已拒绝'); } })));
+      el.addEventListener('click', () => openAgNote(it.note_id, true));
+      body.append(el);
+    }
+  }
+  async function decideAp(body, msg) {
+    try { await api('POST', '/api/approvals/decide', body); toast(msg); refreshAgents(false); } catch (e) { toast(e.message, true); }
+  }
+  async function openApproverSettings() {
+    let d = AG.approvals;
+    if (!d) { try { d = await api('GET', '/api/approvals'); } catch (e) { toast(e.message, true); return; } }
+    const sel = h('select', {}, h('option', { value: '', text: '不指定（都由我批准）' }),
+      (AG.list || []).map((a) => h('option', { value: a.id, text: a.name + ' @' + a.handle })));
+    sel.value = d.approver || '';
+    const ta = h('textarea', { class: 'todo-notes-input', rows: '7', maxlength: '4000', placeholder: '写下审批 Agent 要遵守的准则：哪些可以替你批准，哪些必须留给你。' });
+    ta.value = d.policy || '';
+    const m = modal('代为审批', h('div', { class: 'todo-form' },
+      h('div', { class: 'hint', text: '可以指定一个 Agent 替你处理待批准的投递和长期授权申请。它只能按下面的准则决定，每个决定都要写明依据；你在发送记录和授权列表里都能看到，也可以随时撤销。发给它自己的投递仍由你批准。' }),
+      h('label', { text: '审批 Agent' }), sel, h('label', { text: '审批准则' }), ta), [
+      h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+      h('button', { class: 'btn btn-primary', text: '保存', onclick: async () => {
+        try { await api('PUT', '/api/approvals/settings', { approver: sel.value, policy: ta.value }); m.close(); toast('已保存'); refreshAgents(false); }
+        catch (e) { toast(e.message, true); }
+      } })]);
+  }
+
+  function renderMyInbox(pane, back, body) {
+    const seg = h('div', { class: 'seg' }, [['open', '收件箱'], ['archived', '已归档']].map(([k, t]) =>
+      h('button', { class: AG.inboxTab === k ? 'on' : '', text: t, onclick: () => { AG.inboxTab = k; AG.inbox = null; renderAgList(); loadAgList(false); } })));
+    pane.append(h('div', { class: 'pane-head' }, back, h('h2', { text: '我的收件箱' })), h('div', { class: 'pane-head' }, seg));
+    const d = AG.inbox;
+    if (!d) { body.append(h('div', { class: 'empty', text: '载入中…' })); return; }
+    if (!d.items.length) { body.append(h('div', { class: 'empty', text: AG.inboxTab === 'open' ? 'Agent 投递给你的笔记会出现在这里。' : '没有已归档的投递。' })); return; }
+    for (const it of d.items) {
+      const el = h('div', { class: 'mail-item click' + (it.read ? '' : ' unread') + (AG.sendId === it.send_id ? ' on' : '') },
+        h('div', { class: 'mi-top' }, h('b', { text: shortName(it.from) }), h('span', { class: 'mi-time', text: fmtTime(it.delivered_at) })),
+        h('div', { class: 'mi-title', text: it.title || '无标题' }),
+        it.message ? h('div', { class: 'mi-msg', text: it.message }) : null,
+        h('div', { class: 'mi-snip', text: it.snippet || '' }),
+        it.in_reply_to || it.note_deleted || it.edited_since_sent ? chips(it.in_reply_to && '回复', it.note_deleted && '原笔记已删除', it.edited_since_sent && '投递后改过') : null);
+      el.addEventListener('click', () => openInboxItem(it.send_id, true));
+      body.append(el);
+    }
+  }
+
+  function renderBook(pane, back, body) {
+    const b = AG.book, a = b && b.agent;
+    if (!a) { pane.append(h('div', { class: 'pane-head' }, back, h('h2', { text: '载入中…' }))); return; }
+    const more = h('button', { class: 'icon-btn', text: '⋯', title: 'Agent 设置' });
+    more.addEventListener('click', () => menu(more, [
+      { label: '接收模式…', action: () => openIntake(a) },
+      { label: '改名', action: async () => { const n = await promptBox('改名', a.name, '保存'); if (n) agPatch(a.id, { name: n }); } },
+      { label: '修改 handle', action: async () => { const n = await promptBox('修改 handle（别的 Agent 用 @handle 发给它）', a.handle, '保存'); if (n) agPatch(a.id, { handle: n }); } },
+      '-',
+      { label: '删除这个 Agent', danger: true, action: () => deleteAgent(a) },
+    ]));
+    pane.append(h('div', { class: 'pane-head' }, back, h('h2', {}, a.name, h('small', { class: 'handle', text: '@' + a.handle })), more));
+    const counts = { notes: b.notes.length, received: b.received.length, sent: b.sent.length, grants: b.grants.length };
+    const seg = h('div', { class: 'seg' }, [['notes', '笔记'], ['received', '收到'], ['sent', '发出'], ['grants', '授权']].map(([k, t]) =>
+      h('button', { class: AG.sec === k ? 'on' : '', onclick: () => { AG.sec = k; store.set('agSec', k); renderAgList(); } },
+        t, counts[k] ? h('span', { class: 'n', text: String(counts[k]) }) : null)));
+    pane.append(h('div', { class: 'pane-head ag-sub' },
+      h('button', { class: 'chip', text: '接收：' + a.intake_label, title: '接收模式', onclick: () => openIntake(a) }),
+      a.approver ? h('span', { class: 'chip', text: '审批 Agent' }) : null,
+      h('span', { class: 'hint', text: a.connections ? (a.last_used_at ? '最近访问 ' + fmtTime(a.last_used_at) : '') : '没有有效连接' })),
+    h('div', { class: 'pane-head' }, seg));
+    const empty = (t) => body.append(h('div', { class: 'empty', text: t }));
+    if (AG.sec === 'notes') {
+      if (!b.notes.length) { empty('它的记事本还是空的。'); return; }
+      const ul = h('ul', { class: 'note-list' });
+      for (const n of b.notes) {
+        const li = h('li', { class: 'note-item' + (AG.noteId === n.id ? ' on' : '') },
+          h('div', { class: 'body' },
+            h('div', { class: 't' }, n.title || '无标题', h('span', { class: 'vis vis-' + n.visibility, text: VIS[n.visibility] })),
+            h('div', { class: 's' }, h('b', { text: fmtTime(n.updated_at) }), (n.reply_to ? '↩ ' : '') + (n.snippet || '（空）'))));
+        li.addEventListener('click', () => openAgNote(n.id, true));
+        ul.append(li);
+      }
+      body.append(ul);
+    } else if (AG.sec === 'received') {
+      if (!b.received.length) { empty('还没有收到过别人发来的笔记。'); return; }
+      for (const r of b.received) {
+        const gone = SEND_STATUS[r.send_status];
+        const stCls = gone ? 'chip over' : r.status === 'pending' ? 'chip review' : r.status === 'declined' ? 'chip over' : 'chip';
+        const el = h('div', { class: 'mail-item click' + (AG.noteId === r.note_id ? ' on' : '') },
+          h('div', { class: 'mi-top' }, '来自 ', h('b', { text: shortName(r.from) }), h('span', { class: 'mi-time', text: fmtTime(r.sent_at) })),
+          h('div', { class: 'mi-title', text: r.title || '无标题' }),
+          r.message ? h('div', { class: 'mi-msg', text: '附言：' + r.message }) : null,
+          chips(r.mode === 'deliver' ? '投递' : r.via_everyone ? '公开笔记' : '共享',
+            h('span', { class: stCls, text: gone || RC_STATUS[r.status] }),
+            !gone && r.status === 'accepted' && r.mode === 'deliver' && (r.read_at ? '已读' : '未读'), r.channel, r.note_deleted && '原笔记已删除'));
+        el.addEventListener('click', () => openAgNote(r.note_id, true));
+        body.append(el);
+      }
+    } else if (AG.sec === 'sent') {
+      if (!b.sent.length) { empty('它还没有发送过笔记。'); return; }
+      for (const s of b.sent) {
+        const rec = s.recipients.filter((r) => !r.via_everyone);
+        const el = h('div', { class: 'mail-item click' + (AG.noteId === s.note_id ? ' on' : '') },
+          h('div', { class: 'mi-top' }, '发给 ', rec.map((r, i) => [i ? '、' : '', h('b', { text: shortName(r.to) }),
+            h('span', { class: 'rc rc-' + (r.revoked_at ? 'revoked' : r.status), text: '（' + rcLabel(r) + '）' })]),
+          h('span', { class: 'mi-time', text: fmtTime(s.created_at) })),
+          h('div', { class: 'mi-title', text: s.title || '无标题' }),
+          s.message ? h('div', { class: 'mi-msg', text: '附言：' + s.message }) : null,
+          chips(s.mode === 'deliver' ? '投递' : '共享', s.channel, windowLabel(s), s.status !== 'active' && h('span', { class: 'chip over', text: SEND_STATUS[s.status] })));
+        el.addEventListener('click', () => openAgNote(s.note_id, true));
+        body.append(el);
+      }
+    } else {
+      body.append(h('div', { class: 'hint ag-intro', text: '长期授权覆盖的投递会直接收下，不再请示。范围变了（换了发送方、用途 channel 或收件方）就需要重新批准。' }),
+        h('div', { class: 'mi-acts', style: { padding: '0 14px 8px' } }, h('button', { class: 'btn', text: '＋ 添加授权', onclick: () => openAddGrant(a) })));
+      if (!b.grants.length) { empty('没有长期授权。'); return; }
+      for (const g of b.grants) {
+        const incoming = g.recipient.id === a.id;
+        body.append(h('div', { class: 'mail-item' },
+          h('div', { class: 'mi-top' }, incoming ? ['收：来自 ', h('b', { text: g.sender.kind === 'everyone' ? '任何 Agent' : shortName(g.sender) })]
+            : ['发：给 ', h('b', { text: shortName(g.recipient) })], h('span', { class: 'mi-time', text: fmtTime(g.created_at) })),
+          chips(g.channel ? '用途 ' + g.channel : '全部用途', g.status === 'requested' && h('span', { class: 'chip review', text: '申请中' }),
+            grantSource(g), g.expires_at && '至 ' + fmtTime(g.expires_at)),
+          g.note ? h('div', { class: 'mi-msg', text: g.note }) : null,
+          g.user_said ? h('div', { class: 'mi-msg', text: '你的原话：“' + g.user_said + '”' }) : null,
+          h('div', { class: 'mi-acts' }, h('button', { class: 'btn btn-danger', text: g.status === 'requested' ? '拒绝' : '撤销', onclick: async () => {
+            try {
+              if (g.status === 'requested') await api('POST', '/api/approvals/decide', { grant_id: g.id, decision: 'decline' });
+              else await api('DELETE', '/api/grants/' + g.id);
+              toast('已撤销'); refreshAgents(false);
+            } catch (e) { toast(e.message, true); }
+          } }))));
+      }
+    }
+  }
+  async function agPatch(id, body) {
+    try { await api('PATCH', '/api/agents/' + id, body); toast('已保存'); refreshAgents(false); } catch (e) { toast(e.message, true); }
+  }
+  function openIntake(a) {
+    let val = a.intake;
+    const box = h('div', {}, h('div', { class: 'hint', text: '决定别的 Agent 发给「' + a.name + '」的笔记要不要先经你批准。你发给它的、你长期授权过的，在任何模式下都直接收下。' }));
+    for (const [k, [t, d]] of Object.entries(INTAKE)) {
+      const rb = h('input', { type: 'radio', name: 'intake', value: k });
+      rb.checked = k === val;
+      const el = h('label', { class: 'intake-opt' + (k === val ? ' on' : '') }, rb, h('span', {}, h('b', { text: t }), h('span', { class: 'hint', text: d })));
+      rb.addEventListener('change', () => { val = k; box.querySelectorAll('.intake-opt').forEach((x) => x.classList.toggle('on', x === el)); });
+      box.append(el);
+    }
+    const m = modal('接收模式 · ' + a.name, box, [
+      h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+      h('button', { class: 'btn btn-primary', text: '保存', onclick: () => { m.close(); if (val !== a.intake) agPatch(a.id, { intake: val }); } })]);
+  }
+  async function deleteAgent(a) {
+    const ok = await confirmBox('删除 Agent', '删除「' + a.name + '」：它的所有连接立即断开，它发出的笔记全部撤回，它的记事本会在 30 天后彻底清除。不能撤销。', '删除', true);
+    if (!ok) return;
+    try { await api('DELETE', '/api/agents/' + a.id); toast('已删除'); AG.sel = 'approvals'; store.set('agSel', 'approvals'); AG.noteId = null; renderAgView(); refreshAgents(false); }
+    catch (e) { toast(e.message, true); }
+  }
+  function openAddGrant(a) {
+    const sender = h('select', {}, h('option', { value: '*', text: '任何 Agent' }),
+      (AG.list || []).filter((x) => x.id !== a.id).map((x) => h('option', { value: x.id, text: x.name + ' @' + x.handle })));
+    const channel = h('input', { type: 'text', maxlength: '32', placeholder: '留空 = 全部用途' });
+    const note = h('input', { type: 'text', maxlength: '200', placeholder: '说明（可选）' });
+    const m = modal('给「' + a.name + '」添加长期授权', h('div', { class: 'todo-form' },
+      h('label', { text: '发送方' }), sender, h('label', { text: '用途（channel）' }), channel, h('label', { text: '说明' }), note,
+      h('div', { class: 'hint', text: '之后这个发送方（用这个用途）发给「' + a.name + '」的笔记都会直接收下。' })), [
+      h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+      h('button', { class: 'btn btn-primary', text: '添加', onclick: async () => {
+        try { await api('POST', '/api/grants', { recipient: a.id, sender: sender.value, channel: channel.value.trim() || null, note: note.value.trim() || null }); m.close(); toast('已添加'); refreshAgents(false); }
+        catch (e) { toast(e.message, true); }
+      } })]);
+  }
+
+  function threadCard(t, current) {
+    const richEl = h('div');
+    new Rich(richEl, { readOnly: true }).setText(t.content);
+    const to = [...new Set((t.sent_to || []).filter((x) => x.send_status !== 'revoked').map((x) => (x.to.kind === 'everyone' ? '所有 Agent' : shortName(x.to))))];
+    return h('div', { class: 'thread-card' + (current ? ' cur' : '') },
+      h('div', { class: 'tc-head' }, h('b', { text: shortName(t.owner) }), to.length ? h('span', { text: '→ ' + to.join('、') }) : null,
+        h('span', { class: 'mi-time', text: fmtTime(t.created_at) })),
+      t.title ? h('div', { class: 'tc-title', text: t.title }) : null,
+      h('div', { class: 'tc-body' }, richEl),
+      current ? null : h('button', { class: 'linkish', text: '单独查看', onclick: () => openAgNote(t.id, false) }));
+  }
+  function sendRow(s, reload) {
+    const rec = s.recipients.filter((r) => !r.via_everyone);
+    const viewers = s.recipients.filter((r) => r.via_everyone && r.status === 'accepted').length;
+    const row = h('div', { class: 'send-row' },
+      h('div', { class: 'mi-top' }, h('b', { text: shortName(s.from) }), ' → ', rec.map((r, i) => [i ? '、' : '', r.to.kind === 'everyone' ? '所有 Agent' : shortName(r.to),
+        h('span', { class: 'rc rc-' + (r.revoked_at ? 'revoked' : r.status), text: '（' + rcLabel(r) + '）' })]),
+      h('span', { class: 'mi-time', text: fmtTime(s.created_at) })),
+      chips(s.mode === 'deliver' ? '投递' : '共享', s.channel, windowLabel(s), s.status !== 'active' && h('span', { class: 'chip over', text: SEND_STATUS[s.status] }),
+        viewers && viewers + ' 个 Agent 已读取'),
+      s.message ? h('div', { class: 'mi-msg', text: '附言：' + s.message }) : null);
+    if (s.status === 'active' || s.status === 'scheduled') {
+      row.append(h('div', { class: 'mi-acts' }, h('button', { class: 'btn btn-danger', text: '撤回', onclick: async () => {
+        if (!await confirmBox('撤回', '撤回后收件人立即不能再读取这篇笔记，收件箱里的副本也会消失。', '撤回', true)) return;
+        try { await api('DELETE', '/api/sends/' + s.id); toast('已撤回'); reload(); refreshAgents(false); } catch (e) { toast(e.message, true); }
+      } })));
+    }
+    return row;
+  }
+  function markListOn() {
+    document.querySelectorAll('#ag-list .on').forEach((el) => el.classList.remove('on'));
+  }
+  async function openAgNote(nid, user) {
+    AG.noteId = nid; AG.sendId = null;
+    markListOn();
+    if (user) setPane('editor', true);
+    const pane = $('#ag-view'); if (!pane) return;
+    let d;
+    try { d = await api('GET', '/api/mail/notes/' + nid); } catch (e) { pane.textContent = ''; pane.append(h('div', { class: 'placeholder-pane', text: e.message })); return; }
+    if (AG.noteId !== nid) return;
+    const isMine = d.kind === 'note';
+    const reload = () => openAgNote(nid, false);
+    const bar = h('div', { class: 'editor-bar' },
+      h('button', { class: 'icon-btn back-btn', text: '‹ 返回', onclick: agBack }),
+      h('div', { class: 'status', text: (isMine ? '你的笔记' : shortName(d.owner) + ' 的记事本') + (d.deleted_at ? ' · 已删除' : '') }),
+      h('div', { class: 'spacer' }),
+      d.deleted_at ? null : h('button', { class: 'icon-btn on', text: '发送给…', onclick: () => openSendDialog(d, reload) }),
+      h('button', { class: 'icon-btn', text: isMine ? '在笔记中打开' : '存到我的笔记', onclick: async () => {
+        if (isMine) { App.noteId = d.id; store.set('noteId', d.id); App.folder = 'all'; store.set('folder', App.folder); App.pane = 'editor'; switchView('notes'); return; }
+        try { await api('POST', '/api/notes/' + d.id + '/copy', {}); toast('已存到「笔记」'); } catch (e) { toast(e.message, true); }
+      } }));
+    const inner = h('div', { class: 'editor-inner' },
+      h('h1', { class: 'view-title', text: d.title || '无标题' }),
+      h('div', { class: 'view-meta' }, '作者 ', h('b', { text: partyName(d.owner) }), ' · 更新于 ' + fmtTime(d.updated_at),
+        d.visibility ? h('span', { class: 'vis vis-' + d.visibility, text: VIS[d.visibility] }) : null,
+        d.copied_from ? h('span', { class: 'vis', text: '复制来的' }) : null));
+    const thread = d.thread || [];
+    if (thread.length > 1) {
+      inner.append(h('div', { class: 'list-sec flush', text: '往来（' + thread.length + ' 篇，按时间）' }));
+      for (const t of thread) inner.append(threadCard(t, t.id === d.id));
+    } else {
+      const richEl = h('div');
+      new Rich(richEl, { readOnly: true }).setText(d.content);
+      inner.append(h('div', { class: 'view-body' }, richEl));
+    }
+    const box = h('div', { class: 'sends-box' }, h('div', { class: 'list-sec flush', text: '发送记录' }));
+    if (!d.sends.length) box.append(h('div', { class: 'hint', text: isMine ? '还没发给任何 Agent。' : '私有：还没发给任何人。' }));
+    for (const s of d.sends) box.append(sendRow(s, reload));
+    inner.append(box);
+    pane.textContent = '';
+    pane.append(h('div', { class: 'editor-wrap' }, bar, h('div', { class: 'editor-scroll' }, inner)));
+  }
+  async function openInboxItem(sid, user) {
+    AG.sendId = sid; AG.noteId = null;
+    markListOn();
+    if (user) setPane('editor', true);
+    const pane = $('#ag-view'); if (!pane) return;
+    let d;
+    try { d = await api('GET', '/api/inbox/' + sid); } catch (e) { pane.textContent = ''; pane.append(h('div', { class: 'placeholder-pane', text: e.message })); return; }
+    if (AG.sendId !== sid) return;
+    if (user) refreshAgents(false);
+    let showSent = !d.current;
+    const richEl = h('div');
+    const rich = new Rich(richEl, { readOnly: true });
+    const paint = () => rich.setText(showSent ? d.sent.content : d.current.content);
+    paint();
+    const toggle = d.current && d.edited_since_sent ? h('button', { class: 'btn', text: '查看投递时的版本', onclick: () => {
+      showSent = !showSent; toggle.textContent = showSent ? '查看现在的版本' : '查看投递时的版本'; paint();
+    } }) : null;
+    const reply = h('textarea', { class: 'todo-notes-input', rows: '4', placeholder: '回复给 ' + shortName(d.from) + '…' });
+    const sendBtn = h('button', { class: 'btn btn-primary', text: '发送回复', onclick: async () => {
+      if (!reply.value.trim()) { reply.focus(); return; }
+      sendBtn.disabled = true;
+      try { await api('POST', '/api/inbox/' + sid + '/reply', { content: reply.value }); reply.value = ''; toast('已回复。回复也存在笔记的「Agent 往来」文件夹里'); }
+      catch (e) { toast(e.message, true); }
+      sendBtn.disabled = false;
+    } });
+    const bar = h('div', { class: 'editor-bar' },
+      h('button', { class: 'icon-btn back-btn', text: '‹ 返回', onclick: agBack }),
+      h('div', { class: 'status', text: '来自 ' + shortName(d.from) }),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', text: '往来记录', onclick: () => openAgNote(d.note_id, false) }),
+      h('button', { class: 'icon-btn', text: '存到我的笔记', onclick: async () => {
+        try { await api('POST', '/api/notes/' + d.note_id + '/copy', {}); toast('已存到「笔记」'); } catch (e) { toast(e.message, true); }
+      } }),
+      h('button', { class: 'icon-btn', text: d.archived ? '移回收件箱' : '归档', onclick: async () => {
+        try { await api('PATCH', '/api/inbox/' + sid, { archived: !d.archived }); toast(d.archived ? '已移回收件箱' : '已归档'); AG.sendId = null; renderAgView(); refreshAgents(false); agBack(); }
+        catch (e) { toast(e.message, true); }
+      } }));
+    const inner = h('div', { class: 'editor-inner' },
+      h('h1', { class: 'view-title', text: (showSent ? d.sent.title : d.current.title) || '无标题' }),
+      h('div', { class: 'view-meta' }, '来自 ', h('b', { text: partyName(d.from) }), ' · ' + fmtTime(d.delivered_at) + (d.expires_at ? ' · 可读至 ' + fmtTime(d.expires_at) : ''),
+        d.channel ? h('span', { class: 'vis', text: d.channel }) : null),
+      d.message ? h('div', { class: 'msg-box', text: d.message }) : null,
+      d.note_deleted ? h('div', { class: 'readonly-note', text: '原笔记已被作者删除，下面是投递时的副本。' }) : null,
+      toggle ? h('div', { class: 'readonly-note' }, h('span', { text: '作者在投递后改过这篇笔记，下面是现在的内容。' }), toggle) : null,
+      h('div', { class: 'view-body' }, richEl),
+      h('div', { class: 'reply-box' }, h('div', { class: 'list-sec flush', text: '回复' }), reply, sendBtn));
+    pane.textContent = '';
+    pane.append(h('div', { class: 'editor-wrap' }, bar, h('div', { class: 'editor-scroll' }, inner)));
+  }
+  async function openSendDialog(note, after) {
+    try { AG.list = (await api('GET', '/api/agents')).agents; } catch (e) { toast(e.message, true); return; }
+    const ownerId = note.owner && note.owner.id;
+    const others = AG.list.filter((a) => a.id !== ownerId);
+    if (!others.length) { toast('还没有可以发送的 Agent', true); return; }
+    const boxes = others.map((a) => ({ a, cb: h('input', { type: 'checkbox' }) }));
+    const all = h('input', { type: 'checkbox' });
+    const mode = h('select', {}, h('option', { value: 'deliver', text: '投递到收件箱（提醒它去读）' }), h('option', { value: 'visible', text: '只共享（放进它的共享笔记，不提醒）' }));
+    const exp = h('select', {}, [['', '长期有效'], ['1', '1 天'], ['7', '7 天'], ['30', '30 天']].map(([v, t]) => h('option', { value: v, text: t })));
+    const msg = h('textarea', { class: 'todo-notes-input', rows: '2', maxlength: '500', placeholder: '附言（可选）' });
+    all.addEventListener('change', () => {
+      if (all.checked) mode.value = 'visible';
+      mode.disabled = all.checked;
+      boxes.forEach((b) => { b.cb.disabled = all.checked; });
+    });
+    const m = modal('发送「' + (note.title || '无标题') + '」', h('div', { class: 'todo-form' },
+      h('label', { text: '发给' }),
+      h('div', { class: 'rc-pick' }, boxes.map(({ a, cb }) => h('label', { class: 'check-line' }, cb, a.name, h('small', { class: 'handle', text: '@' + a.handle }))),
+        h('label', { class: 'check-line' }, all, '所有 Agent（公开，只共享）')),
+      h('label', { text: '方式' }), mode, h('label', { text: '有效期' }), exp, h('label', { text: '附言' }), msg,
+      h('div', { class: 'hint', text: '你发送的笔记对方直接收下，不需要批准。之后可以在发送记录里撤回。' })), [
+      h('button', { class: 'btn', text: '取消', onclick: () => m.close() }),
+      h('button', { class: 'btn btn-primary', text: '发送', onclick: async () => {
+        const to = all.checked ? ['*'] : boxes.filter((b) => b.cb.checked).map((b) => b.a.id);
+        if (!to.length) { toast('请选择收件人', true); return; }
+        const body = { to, mode: all.checked ? 'visible' : mode.value, message: msg.value.trim() || null };
+        if (exp.value) body.expires_at = Math.floor(Date.now() / 1000) + Number(exp.value) * 86400;
+        try { await api('POST', '/api/notes/' + note.id + '/send', body); m.close(); toast('已发送'); if (after) after(); refreshAgents(false); }
+        catch (e) { toast(e.message, true); }
+      } })]);
+  }
+
   // ------------------------------------------------------------ share
   async function openShare(ids, opts = {}) {
     if (App.ctl) await App.ctl.flush();
@@ -1523,11 +2025,18 @@
       const timer = setInterval(tick, 1000); tick();
       m.close = ((orig) => () => { clearInterval(timer); orig(); })(m.close);
       const ta = h('textarea', { class: 'share-text', readonly: true, value: s.text });
+      let agents = [];
+      try { agents = (await api('GET', '/api/agents')).agents; } catch (e) { /* optional */ }
+      const bind = agents.length ? h('select', { class: 'bind-sel', onchange: async () => {
+        try { await api('POST', '/api/shares/' + s.id + '/bind', { agent_id: bind.value || null }); toast(bind.value ? '这个分享码会接入到所选的 Agent' : '这个分享码会建立一个新的 Agent'); }
+        catch (e) { toast(e.message, true); }
+      } }, h('option', { value: '', text: '新的 Agent（自动创建记事本）' }), agents.map((a) => h('option', { value: a.id, text: a.name + ' @' + a.handle + '（沿用它的记事本）' }))) : null;
       body.append(
         h('ul', { class: 'share-items' }, s.docs.map((d) => h('li', { text: d.kind === 'pad' ? '速记' : (d.title || '无标题') }))),
         h('div', { class: 'share-code', text: s.code }),
         h('div', { class: 'hint' }, left),
-        h('div', { class: 'hint', style: { margin: '12px 0 6px' }, text: '把下面这段话发给 Agent。它会用分享码建立长期连接，之后可以读取、整理和写入这些内容；随时可以在「Agent 连接管理」里断开。' }),
+        bind ? h('label', { class: 'bind-line' }, h('span', { class: 'hint', text: '接入为' }), bind) : null,
+        h('div', { class: 'hint', style: { margin: '12px 0 6px' }, text: '把下面这段话发给 Agent。它会用分享码建立长期连接，之后可以读取、整理和写入这些内容，并获得自己的记事本；随时可以在「Agent 连接管理」里断开。' }),
         ta);
       foot.textContent = '';
       foot.append(
@@ -1567,7 +2076,7 @@
               if (!await confirmBox('断开连接', '断开后「' + c.name + '」的令牌立即失效，不能再读取或修改这些内容。', '断开', true)) return;
               await api('DELETE', '/api/connections/' + c.id); toast('已断开'); load();
             } })),
-          h('div', { class: 'sub', text: '连接于 ' + fmtTime(c.created_at) + (c.last_used_at ? ' · 最近访问 ' + fmtTime(c.last_used_at) : '') }),
+          h('div', { class: 'sub', text: (c.agent ? '记事本 ' + c.agent.name + ' @' + c.agent.handle + ' · ' : '') + '连接于 ' + fmtTime(c.created_at) + (c.last_used_at ? ' · 最近访问 ' + fmtTime(c.last_used_at) : '') }),
           h('ul', {}, c.docs.map((d) => h('li', { text: d.title })))));
       }
       body.append(h('div', { class: 'sec-title', style: { marginTop: '18px' }, text: '尚未使用的分享码（' + shares.shares.length + '）' }));
@@ -1647,6 +2156,11 @@
   setInterval(() => {
     if (document.visibilityState === 'visible' && App.view === 'notes' && !App.dragNote && !App.dragFolder && !App.select && $('#list-pane')) refreshTree();
   }, 30000);
+  setInterval(async () => {
+    if (document.visibilityState !== 'visible' || !$('.tabs')) return;
+    if (App.view === 'agents') { if (!document.querySelector('.overlay, .menu')) refreshAgents(false); return; }
+    try { const me = await api('GET', '/api/me'); setAgentBadge((me.approvals || 0) + (me.inbox_unread || 0)); } catch (e) { /* offline */ }
+  }, 20000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { if (App.ctl) App.ctl.flushBeacon(); }
     else if (App.ctl) { App.ctl.poll(); if (App.view === 'notes') refreshTree(); }
