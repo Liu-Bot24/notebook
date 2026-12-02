@@ -145,16 +145,20 @@ def r_agent_sent(req, body):
         return {"sends": [send_public(db, s) for s in rows]}
 
 
+@route("PATCH", "/api/sends/" + SID)
 @route("PATCH", "/api/agent/sends/" + SID, auth="agent")
-def r_agent_send_update(req, body, sid):
+def r_send_update(req, body, sid):
+    viewer = req.agent["agent_id"] if req.agent else ME
     with state.STORE.tx() as db:
-        return send_public(db, update_send(db, own_send(db, req.agent["agent_id"], sid), body))
+        return send_public(db, update_send(db, own_send(db, viewer, sid), body))
 
 
+@route("DELETE", "/api/sends/" + SID)
 @route("DELETE", "/api/agent/sends/" + SID, auth="agent")
-def r_agent_send_revoke(req, body, sid):
+def r_send_revoke(req, body, sid):
+    viewer = req.agent["agent_id"] if req.agent else ME
     with state.STORE.tx() as db:
-        return send_public(db, revoke_send(db, own_send(db, req.agent["agent_id"], sid), body))
+        return send_public(db, revoke_send(db, own_send(db, viewer, sid), body))
 
 
 # -- agent routes: receiving
@@ -175,16 +179,20 @@ def r_agent_inbox(req, body):
                 "pending": pending_rows(db, recipient=me, count=True)}
 
 
+@route("GET", "/api/inbox/" + SID)
 @route("GET", "/api/agent/inbox/" + SID, auth="agent")
-def r_agent_inbox_open(req, body, sid):
+def r_inbox_open(req, body, sid):
+    viewer = req.agent["agent_id"] if req.agent else ME
     with state.STORE.tx() as db:
-        return inbox_open(db, req.agent["agent_id"], sid)
+        return inbox_open(db, viewer, sid)
 
 
+@route("PATCH", "/api/inbox/" + SID)
 @route("PATCH", "/api/agent/inbox/" + SID, auth="agent")
-def r_agent_inbox_mark(req, body, sid):
+def r_inbox_mark(req, body, sid):
+    viewer = req.agent["agent_id"] if req.agent else ME
     with state.STORE.tx() as db:
-        return inbox_mark(db, req.agent["agent_id"], sid, body)
+        return inbox_mark(db, viewer, sid, body)
 
 
 @route("GET", "/api/agent/pending", auth="agent")
@@ -479,35 +487,11 @@ def r_note_copy(req, body, nid):
         return doc_public(doc_row(db, c["id"]), full=False)
 
 
-@route("PATCH", "/api/sends/" + SID)
-def r_send_update(req, body, sid):
-    with state.STORE.tx() as db:
-        return send_public(db, update_send(db, own_send(db, ME, sid), body))
-
-
-@route("DELETE", "/api/sends/" + SID)
-def r_send_revoke(req, body, sid):
-    with state.STORE.tx() as db:
-        return send_public(db, revoke_send(db, own_send(db, ME, sid), body))
-
-
 @route("GET", "/api/inbox")
 def r_inbox(req, body):
     with state.STORE.tx() as db:
         rows = inbox_rows(db, ME, (req.query.get("status") or ["open"])[0])
         return {"items": [inbox_item(db, s) for s in rows], "unread": inbox_rows(db, ME, "unread", count=True)}
-
-
-@route("GET", "/api/inbox/" + SID)
-def r_inbox_open(req, body, sid):
-    with state.STORE.tx() as db:
-        return inbox_open(db, ME, sid)
-
-
-@route("PATCH", "/api/inbox/" + SID)
-def r_inbox_mark(req, body, sid):
-    with state.STORE.tx() as db:
-        return inbox_mark(db, ME, sid, body)
 
 
 @route("POST", "/api/inbox/" + SID + "/reply")
