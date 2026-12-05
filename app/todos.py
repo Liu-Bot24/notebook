@@ -8,6 +8,7 @@ from .config import (
     EXT_KEY_RE, HUMAN, HUMAN_NAME, MAX_ALERT, MAX_SOURCE_TEXT, MAX_TODO_NOTES,
     MAX_TODO_TEXT, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP)
 from .util import ApiError, new_id, now
+from .db import meta_get
 from .dates import (
     bj_now, due_instant, iso_bj, next_occurrence, occurrences, parse_rrule,
     remind_instant, rrule_text, rule_from_value, rule_label, rule_public, to_date,
@@ -338,6 +339,19 @@ def todo_delete(db, actor, r, body, group):
 
 def todo_restore(db, actor, r, group):
     return todo_set(db, r, {"deleted_at": None}, actor, "restore", group)
+
+
+def todo_purge(db, rows):
+    """Remove deleted to-dos and their history for good. The change feed's floor moves past them, so a client syncing
+    from an older cursor is told to re-sync in full instead of missing the removal."""
+    if not rows:
+        return 0
+    floor = max([r["seq"] for r in rows] + [int(meta_get(db, "todo_purged_seq") or 0)])
+    db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_purged_seq', ?)", (str(floor),))
+    for r in rows:
+        db.execute("DELETE FROM todos WHERE id=?", (r["id"],))
+        db.execute("DELETE FROM todo_history WHERE todo_id=?", (r["id"],))
+    return len(rows)
 
 
 def todo_revert(db, actor, entries, group, force=False):

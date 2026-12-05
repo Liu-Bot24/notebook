@@ -1495,20 +1495,30 @@
   function openTodoArchive() {
     let tab = 'archived';
     const tabs = h('div', { class: 'tabs' });
+    const headEnd = h('div', { class: 'arch-head-end' });
     const body = h('div');
-    modal('已归档的待办', h('div', {}, tabs, body));
+    modal('已归档的待办', h('div', {}, h('div', { class: 'arch-head' }, tabs, headEnd), body));
     const act = async (method, path, payload) => {
       try { await api(method, path, payload); } catch (e) { toast(e.message, true); }
       load(); loadTodos(true);
     };
+    const purge = async (payload, title, text) => {
+      if (!await confirmBox(title, text, title === '清空最近删除' ? '清空' : '永久删除', true)) return;
+      act('POST', '/api/todos/deleted/purge', payload);
+    };
     const load = async () => {
       tabs.textContent = '';
+      headEnd.textContent = '';
       for (const [k, label] of [['archived', '已归档'], ['deleted', '最近删除']]) {
         tabs.append(h('button', { class: tab === k ? 'on' : '', text: label, onclick: () => { tab = k; load(); } }));
       }
       let r;
       try { r = await api('GET', '/api/todos/' + tab); } catch (e) { body.textContent = '载入失败：' + e.message; return; }
       body.textContent = '';
+      if (tab === 'deleted' && r.items.length) {
+        headEnd.append(h('button', { class: 'btn btn-danger', text: '清空', onclick: () => purge({ all: true }, '清空最近删除',
+          '永久删除这里的 ' + r.items.length + ' 条待办和它们的修改记录，不能撤销。') }));
+      }
       if (!r.items.length) {
         body.append(h('div', { class: 'empty', text: tab === 'archived' ? '没有已归档的待办。' : '没有删除的待办。\n删除的待办在这里保留 30 天。' }));
         return;
@@ -1521,7 +1531,9 @@
         h('div', { class: 'todo-acts' }, tab === 'archived'
           ? [h('button', { class: 'btn', text: '移回清单', onclick: () => act('PATCH', '/api/todos/' + t.id, { archived: false }) }),
             h('button', { class: 'btn btn-danger', text: '删除', onclick: () => act('DELETE', '/api/todos/' + t.id) })]
-          : h('button', { class: 'btn', text: '恢复', onclick: () => act('POST', '/api/todos/' + t.id + '/restore') }))))));
+          : [h('button', { class: 'btn', text: '恢复', onclick: () => act('POST', '/api/todos/' + t.id + '/restore') }),
+            h('button', { class: 'btn btn-danger', text: '删除', onclick: () => purge({ ids: [t.id] }, '永久删除',
+              '永久删除「' + t.title + '」和它的修改记录，不能撤销。') })])))));
     };
     load();
   }

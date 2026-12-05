@@ -6,6 +6,7 @@ import http.cookiejar
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,8 @@ def main():
         mail(base, tmp)
         caching(base)
         properties(base, tmp)
+        purge(base, tmp)
+        backup(tmp, env)
         print("ALL PASSED")
     finally:
         proc.terminate()
@@ -552,6 +555,104 @@ def structured(base, tmp, env):
     out = cli("--revert", gid)
     st, x, _ = me.call("GET", "/api/todos/" + lg["id"])
     check(out.returncode == 0 and x["due_date"] is None and x["title"] == mig, "migration revert restores text")
+
+
+def purge(base, tmp):
+    print("purge recently deleted todos")
+    me = Client(base)
+    me.call("POST", "/api/login", {"username": "tester", "password": PASS})
+    st, made, _ = me.call("POST", "/api/todos", {"items": ["清1", "清2", "清3", "留"]})
+    a, b, c, keep = made["items"]
+    st, f0, _ = me.call("GET", "/api/todos/changes?since=0")
+    for t in (a, b, c):
+        me.call("DELETE", "/api/todos/" + t["id"])
+    st, share, _ = me.call("POST", "/api/shares", {"doc_ids": ["todos"]})
+    st, conn, _ = Client(base).call("POST", "/api/agent/connect", {"code": share["code"], "agent_name": "清理测试"})
+    ag = Client(base, bearer=conn["token"])
+    st, _, _ = ag.call("POST", "/api/agent/todos/deleted/purge", {"all": True})
+    st2, _, _ = Client(base, bearer=conn["token"]).call("POST", "/api/todos/deleted/purge", {"all": True})
+    check(st == 404 and st2 == 401, "agents cannot purge")
+    st, r, _ = me.call("POST", "/api/todos/deleted/purge", {"ids": [a["id"], a["id"], keep["id"], "0" * 16]})
+    check(st == 200 and r["purged"] == 1, "purge one: live and unknown ids are left alone")
+    db = sqlite3.connect(os.path.join(tmp, "notebook.db"))
+    check(db.execute("SELECT COUNT(*) FROM todos WHERE id=?", (a["id"],)).fetchone()[0] == 0
+          and db.execute("SELECT COUNT(*) FROM todo_history WHERE todo_id=?", (a["id"],)).fetchone()[0] == 0,
+          "purged row and its history are gone")
+    st, dl, _ = me.call("GET", "/api/todos/deleted")
+    check({x["id"] for x in dl["items"]} >= {b["id"], c["id"]} and a["id"] not in {x["id"] for x in dl["items"]}, "list after purge one")
+    st, r, _ = me.call("POST", "/api/todos/deleted/purge", {"all": True})
+    st, dl, _ = me.call("GET", "/api/todos/deleted")
+    st, lst, _ = me.call("GET", "/api/todos")
+    check(r["purged"] >= 2 and dl["items"] == [] and lst["deleted_count"] == 0 and keep["id"] in {x["id"] for x in lst["items"]},
+          "empty: recently deleted cleared, live todos kept")
+    st, r, _ = me.call("GET", "/api/todos/changes?since=%d" % f0["cursor"])
+    check(st == 410 and r["full_resync"], "a cursor older than a purge must re-sync")
+    st, full, _ = me.call("GET", "/api/todos/changes?since=%d" % r["min_since"])
+    check(st == 200, "re-sync from min_since works")
+    st, r, _ = me.call("POST", "/api/todos/deleted/purge", {"ids": "x"})
+    check(st == 400, "ids must be a list")
+    db.execute("DELETE FROM meta WHERE k='todo_purged_seq'")
+    db.commit()
+    db.close()
+
+
+def backup(tmp, env):
+    print("backup stream")
+    import io
+    import tarfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    db = sqlite3.connect(os.path.join(tmp, "notebook.db"))
+    db.execute("DELETE FROM images")
+    db.executemany("INSERT INTO images(key, created_at, mime, size) VALUES(?, 0, 'image/png', 3)",
+                   [("n/2026/12/aa.png",), ("n/2026/12/bb.png",), ("n/2026/12/gone.png",)])
+    db.commit()
+    notes = db.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+
+    class Bucket(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if "gone" in path:
+                self.send_error(404)
+                return
+            body = ("img:" + path).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    benv = dict(env, NOTEBOOK_QINIU_JSON=json.dumps({"access_key": "AKtest", "secret_key": "SKtest", "bucket": "b-test",
+                                                     "download_base": "http://127.0.0.1:%d" % srv.server_port}))
+    try:
+        p = subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "server.py"), "backup-stream"], env=benv,
+                           capture_output=True, timeout=60)
+    finally:
+        srv.shutdown()
+    check(p.returncode == 0 and p.stderr == b"", "backup-stream exits cleanly: %r" % p.stderr[-300:])
+    tar = tarfile.open(fileobj=io.BytesIO(p.stdout), mode="r:gz")
+    names = tar.getnames()
+    check(names == ["notebook.db", "images/n/2026/12/aa.png", "images/n/2026/12/bb.png", "manifest.json"], "tar layout: %s" % names)
+    man = json.loads(tar.extractfile("manifest.json").read())
+    copy = os.path.join(tmp, "restored.db")
+    with open(copy, "wb") as fh:
+        fh.write(tar.extractfile("notebook.db").read())
+    r = sqlite3.connect(copy)
+    check(r.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and r.execute("SELECT COUNT(*) FROM docs").fetchone()[0] == notes
+          and man["database"]["rows"]["docs"] == notes, "restored database is whole and matches the manifest")
+    r.close()
+    check(tar.extractfile("images/n/2026/12/aa.png").read() == b"img:/n/2026/12/aa.png"
+          and man["missing_images"] == ["n/2026/12/gone.png"] and len(man["images"]) == 2, "images fetched; missing one recorded")
+    import gzip
+    raw = gzip.decompress(p.stdout)
+    check(not any(k in raw for k in (b"SKtest", b"AKtest", b"password_hash")), "no credentials in the backup")
+    db.execute("DELETE FROM images")
+    db.commit()
+    db.close()
 
 
 def caching(base):

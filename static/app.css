@@ -148,6 +148,9 @@ button { cursor: pointer; }
 .cal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .cal-actions a.btn { text-decoration: none; color: inherit; }
 .modal .tabs { display: inline-flex; margin-bottom: 10px; }
+.arch-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.arch-head .tabs { margin-bottom: 0; }
+.arch-head-end { margin-left: auto; }
 .modal .todo-list .todo { padding-left: 0; padding-right: 0; }
 @media (hover: none) { .todo-acts { opacity: 1; } }
 

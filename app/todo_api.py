@@ -16,7 +16,7 @@ from .web import route
 from .dates import bj_now, due_instant, iso_bj, occurrences, parse_rrule, remind_instant, to_date, to_instant
 from .todos import (
     ext_ids, history_public, next_seq, todo_actor, todo_counts, todo_create_values,
-    todo_delete, todo_get, todo_group, todo_insert, todo_public, todo_restore,
+    todo_delete, todo_get, todo_group, todo_insert, todo_public, todo_purge, todo_restore,
     todo_revert, todo_row, todo_set, todo_update)
 
 
@@ -142,6 +142,20 @@ def r_todos_deleted(req, body):
         todo_actor(req, db)
         rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").fetchall()
         return {"items": [todo_public(r) for r in rows], "keep_days": TRASH_TTL // 86400}
+
+
+@route("POST", "/api/todos/deleted/purge")
+def r_todos_purge(req, body):
+    """Permanently remove to-dos from 最近删除: {"ids": [...]} or {"all": true}. Web UI only: agents can delete and
+    restore, not purge."""
+    with state.STORE.tx() as db:
+        if body.get("all") is True:
+            rows = db.execute("SELECT id, seq FROM todos WHERE deleted_at IS NOT NULL").fetchall()
+        else:
+            found = (db.execute("SELECT id, seq FROM todos WHERE id=? AND deleted_at IS NOT NULL", (i,)).fetchone()
+                     for i in dict.fromkeys(id_list(body)))
+            rows = [r for r in found if r]
+        return {"ok": True, "purged": todo_purge(db, rows)}
 
 
 @todo_route("GET", "/changes")

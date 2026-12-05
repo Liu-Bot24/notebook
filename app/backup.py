@@ -1,0 +1,97 @@
+"""`server.py backup-stream`: everything the notebook holds, as one gzipped tar on stdout, for off-site pullers.
+
+The tar contains notebook.db (a consistent online copy of the database: notes, folders, to-dos, agents, deliveries,
+version history), images/<key> (every picture still listed in the database, fetched from the Qiniu private bucket)
+and manifest.json (row counts, sizes, SHA-256 of each file). Login and Qiniu credentials are not included.
+Nothing is written on the server.
+"""
+
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+
+from .config import DATA_DIR
+from .qiniu import load_qiniu
+
+
+def _add(tar, name, data, mtime):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mtime = int(mtime)
+    info.mode = 0o600
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _database_bytes(path):
+    src = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
+    try:
+        mem = sqlite3.connect(":memory:")
+        try:
+            src.backup(mem)
+            if mem.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("database integrity check failed")
+            tables = [r[0] for r in mem.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                                "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+            rows = {t: mem.execute('SELECT COUNT(*) FROM "%s"' % t.replace('"', '""')).fetchone()[0] for t in tables}
+            keys = [r[0] for r in mem.execute("SELECT key FROM images ORDER BY key")] if "images" in tables else []
+            return mem.serialize(), rows, keys
+        finally:
+            mem.close()
+    finally:
+        src.close()
+
+
+def _fetch(qiniu, key):
+    """Image bytes, or None when the bucket no longer has the object. Other failures raise."""
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(qiniu.download_url(key, 600), timeout=60) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if attempt == 2 or e.code < 500:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 2:
+                raise
+        time.sleep(2 * (attempt + 1))
+
+
+def backup_stream(out):
+    t = time.time()
+    db, rows, keys = _database_bytes(os.path.join(DATA_DIR, "notebook.db"))
+    qiniu = load_qiniu() if keys else None
+    if keys and qiniu is None:
+        raise RuntimeError("database lists images but Qiniu is not configured")
+    manifest = {"format": 1, "created_at": int(t),
+                "created_bj": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + 8 * 3600)),
+                "database": {"file": "notebook.db", "bytes": len(db), "sha256": hashlib.sha256(db).hexdigest(), "rows": rows},
+                "images": [], "missing_images": []}
+    with tarfile.open(fileobj=out, mode="w|gz") as tar:
+        _add(tar, "notebook.db", db, t)
+        del db
+        for key in keys:
+            data = _fetch(qiniu, key)
+            if data is None:
+                manifest["missing_images"].append(key)
+                continue
+            _add(tar, "images/" + key, data, t)
+            manifest["images"].append({"key": key, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        _add(tar, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"), t)
+    out.flush()
+
+
+def main():
+    try:
+        backup_stream(sys.stdout.buffer)
+    except Exception as exc:
+        print("notebook backup failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        sys.exit(70)

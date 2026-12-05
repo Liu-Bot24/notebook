@@ -69,6 +69,10 @@ def main():
         cfg = json.loads(sys.stdin.read())
         sys.stdout.write(json.dumps({"username": cfg["username"], "password_hash": hash_password(cfg["password"])}))
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "backup-stream":
+        from .backup import main as backup_main
+        backup_main()
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "todo-dates":
         state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
         sys.exit(cli_todo_dates(state.STORE, sys.argv[2:]))

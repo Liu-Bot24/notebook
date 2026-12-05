@@ -7,9 +7,9 @@ import traceback
 
 from .config import BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
 from .util import bj_time, log, now
-from .db import meta_get
 from . import state
 from .docs import image_keys_in, purge_docs
+from .todos import todo_purge
 
 
 # ---------------------------------------------------------------- maintenance
@@ -22,13 +22,8 @@ def maintenance_once(store):
         old = [r["id"] for r in db.execute("SELECT id FROM docs WHERE kind IN ('note', 'agent') AND deleted_at IS NOT NULL "
                                            "AND deleted_at < ?", (t - TRASH_TTL,))]
         purge_docs(db, old)
-        gone = db.execute("SELECT id, seq FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?", (t - TRASH_TTL,)).fetchall()
-        if gone:
-            purged = max([r["seq"] for r in gone] + [int(meta_get(db, "todo_purged_seq") or 0)])
-            db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('todo_purged_seq', ?)", (str(purged),))
-            for r in gone:
-                db.execute("DELETE FROM todos WHERE id=?", (r["id"],))
-                db.execute("DELETE FROM todo_history WHERE todo_id=?", (r["id"],))
+        todo_purge(db, db.execute("SELECT id, seq FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+                                  (t - TRASH_TTL,)).fetchall())
         db.execute("DELETE FROM todo_history WHERE at < ?", (t - HISTORY_TTL,))
         last = db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
     day = bj_time(t, "%Y%m%d")
