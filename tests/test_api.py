@@ -99,6 +99,7 @@ def main():
         caching(base)
         properties(base, tmp)
         purge(base, tmp)
+        notebook_only(base)
         backup(tmp, env)
         print("ALL PASSED")
     finally:
@@ -594,6 +595,29 @@ def purge(base, tmp):
     db.execute("DELETE FROM meta WHERE k='todo_purged_seq'")
     db.commit()
     db.close()
+
+
+def notebook_only(base):
+    """An invitation that shares nothing: the agent gets only its own notebook."""
+    print("notebook-only invitation")
+    me = Client(base)
+    me.call("POST", "/api/login", {"username": "tester", "password": PASS})
+    st, sh, _ = me.call("POST", "/api/shares", {"doc_ids": []})
+    check(st == 200 and sh["docs"] == [] and "专属记事本" in sh["text"] and "0 份" not in sh["text"],
+          "empty doc list gives an invitation without shared items")
+    st, ls, _ = me.call("GET", "/api/shares")
+    check(any(x["id"] == sh["id"] and x["notebook_only"] for x in ls["shares"]), "pending list marks it notebook-only")
+    st, c, _ = Client(base).call("POST", "/api/agent/connect", {"code": sh["code"], "agent_name": "Only Book"})
+    check(st == 200 and c["docs"] == [] and c["todos"] is False and c["agent"]["handle"], "connect gives an agent with no shared docs")
+    A = Client(base, c["token"])
+    st, n, _ = A.call("POST", "/api/agent/notebook", {"title": "自己的", "content": "正文"})
+    check(st == 200, "it can write to its own notebook")
+    st, d, _ = A.call("GET", "/api/agent/docs")
+    check(st == 200 and not d.get("docs"), "it sees no shared docs")
+    st, _, _ = A.call("GET", "/api/agent/todos")
+    check(st in (401, 403), "it cannot read to-dos")
+    st, ag, _ = me.call("GET", "/api/agents")
+    check(any(a["id"] == c["agent"]["id"] for a in ag["agents"]), "it shows on the Agent page")
 
 
 def backup(tmp, env):

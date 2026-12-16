@@ -302,9 +302,7 @@ def r_delete_folder(req, body, fid):
 @route("POST", "/api/shares")
 def r_create_share(req, body):
     ids = id_list(body, "doc_ids", 500)
-    ids = list(dict.fromkeys(ids))
-    if not ids:
-        raise ApiError(400, "请至少选择一份内容")
+    ids = list(dict.fromkeys(ids))   # may be empty: the agent then gets only its own notebook
     raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
     t = now()
     with state.STORE.tx() as db:
@@ -330,14 +328,16 @@ def r_create_share(req, body):
 
 def share_public(db, s):
     titles = []
-    for did in json.loads(s["doc_ids"]):
+    ids = json.loads(s["doc_ids"])
+    for did in ids:
         if did == TODO_SCOPE:
             titles.append(TODO_ITEM["title"])
             continue
         r = db.execute("SELECT kind, title FROM docs WHERE id=?", (did,)).fetchone()
         if r:
             titles.append("速记" if r["kind"] == "pad" else (r["title"] or "无标题"))
-    return {"id": s["id"], "created_at": s["created_at"], "expires_at": s["expires_at"], "titles": titles}
+    return {"id": s["id"], "created_at": s["created_at"], "expires_at": s["expires_at"], "titles": titles,
+            "notebook_only": not ids}
 
 
 @route("GET", "/api/shares")

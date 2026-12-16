@@ -1640,7 +1640,8 @@
     pane.append(
       h('div', { class: 'pane-head' }, h('h2', { text: 'Agent' }), h('button', { class: 'icon-btn', text: '连接', title: 'Agent 连接管理', onclick: openConnections })),
       h('div', { class: 'pane-body' }, ul,
-        (AG.list || []).length ? null : h('div', { class: 'hint ag-empty', text: '还没有 Agent 接入。在速记、笔记或提醒里点「分享」生成分享码，Agent 接入后会自动有自己的记事本。' })));
+        (AG.list || []).length ? null : h('div', { class: 'hint ag-empty', text: '还没有 Agent 接入。点下面的「添加 Agent」生成接入文案发给它，接入后它会有自己的记事本。' }),
+        h('div', { class: 'new-folder' }, h('button', { class: 'btn', text: '＋ 添加 Agent', onclick: () => openShare([], { addAgent: true }) }))));
   }
   function selectAg(id) {
     agDropCtl();
@@ -2130,11 +2131,11 @@
         catch (e) { toast(e.message, true); }
       } }, h('option', { value: '', text: '新的 Agent（自动创建记事本）' }), agents.map((a) => h('option', { value: a.id, text: a.name + ' @' + a.handle + '（沿用它的记事本）' }))) : null;
       body.append(
-        h('ul', { class: 'share-items' }, s.docs.map((d) => h('li', { text: d.kind === 'pad' ? '速记' : (d.title || '无标题') }))),
+        s.docs.length ? h('ul', { class: 'share-items' }, s.docs.map((d) => h('li', { text: d.kind === 'pad' ? '速记' : (d.title || '无标题') }))) : h('div', { class: 'hint', text: '不分享任何内容，只建立它的专属记事本。' }),
         h('div', { class: 'share-code', text: s.code }),
         h('div', { class: 'hint' }, left),
         bind ? h('label', { class: 'bind-line' }, h('span', { class: 'hint', text: '接入为' }), bind) : null,
-        h('div', { class: 'hint', style: { margin: '12px 0 6px' }, text: '把下面这段话发给 Agent。它会用分享码建立长期连接，之后可以读取、整理和写入这些内容，并获得自己的记事本；随时可以在「Agent 连接管理」里断开。' }),
+        h('div', { class: 'hint', style: { margin: '12px 0 6px' }, text: s.docs.length ? '把下面这段话发给 Agent。它会用分享码建立长期连接，之后可以读取、整理和写入这些内容，并获得自己的记事本；随时可以在「Agent 连接管理」里断开。' : '把下面这段话发给 Agent。它会用分享码接入，获得自己的记事本；随时可以在「Agent 连接管理」里断开。' }),
         ta);
       foot.textContent = '';
       foot.append(
@@ -2143,8 +2144,16 @@
       if (window.innerWidth > 820) setTimeout(() => ta.select(), 50);
     };
     const foot = h('div', { style: { display: 'contents' } });
-    const m = modal('分享给 Agent', body, [foot]);
-    if (opts.askPad && !ids.includes('pad')) {
+    const m = modal(opts.addAgent ? '添加 Agent' : '分享给 Agent', body, [foot]);
+    if (opts.addAgent) {
+      const cb = h('input', { type: 'checkbox' });
+      const cbTodo = h('input', { type: 'checkbox' });
+      body.append(h('div', { class: 'hint', text: '生成一段接入文案发给新的 Agent。它接入后会出现在 Agent 页，有自己的专属记事本，可以和你、和其他 Agent 互相投递笔记。默认不分享你的任何内容；要让它读写速记或提醒，勾选下面的选项（笔记可以在笔记页多选后分享）。' }),
+        h('label', { class: 'check-line' }, cb, '同时分享「速记」'),
+        h('label', { class: 'check-line' }, cbTodo, '同时分享「提醒」（待办清单）'));
+      foot.append(h('button', { class: 'btn btn-primary', text: '生成接入文案',
+        onclick: () => generate([...(cb.checked ? ['pad'] : []), ...(cbTodo.checked ? ['todos'] : [])]) }));
+    } else if (opts.askPad && !ids.includes('pad')) {
       const cb = h('input', { type: 'checkbox' });
       const cbTodo = h('input', { type: 'checkbox' });
       const titles = ids.map((id) => { const n = App.tree.notes.find((x) => x.id === id); return n ? (n.title || '无标题') : id; });
@@ -2181,7 +2190,7 @@
       if (!shares.shares.length) body.append(h('div', { class: 'hint', text: '没有。分享码 30 分钟后自动失效。' }));
       for (const s of shares.shares) {
         body.append(h('div', { class: 'conn' },
-          h('div', { class: 'row' }, h('span', { class: 'nm', text: s.titles.join('、') || '（内容已删除）' }),
+          h('div', { class: 'row' }, h('span', { class: 'nm', text: s.titles.join('、') || (s.notebook_only ? '新 Agent（只有专属记事本）' : '（内容已删除）') }),
             h('button', { class: 'btn', text: '作废', onclick: async () => { await api('DELETE', '/api/shares/' + s.id); load(); } })),
           h('div', { class: 'sub', text: '生成于 ' + fmtTime(s.created_at) + ' · ' + fmtTime(s.expires_at) + ' 失效' })));
       }
