@@ -109,7 +109,7 @@ def r_get_doc(req, body, doc_id):
 @route("PUT", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)")
 def r_put_doc(req, body, doc_id):
     with state.STORE.tx() as db:
-        r = human_writable(doc_row(db, doc_id))
+        r = doc_row(db, doc_id)
         r, vid = write_doc(db, r, body.get("title"), body.get("content"), HUMAN, HUMAN_NAME, body.get("base_rev"))
         d = doc_public(r, full=False)
         d["snapshot_id"] = vid
@@ -119,15 +119,9 @@ def r_put_doc(req, body, doc_id):
 @route("POST", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/snapshot")
 def r_snapshot(req, body, doc_id):
     with state.STORE.tx() as db:
-        r = human_writable(doc_row(db, doc_id))
+        r = doc_row(db, doc_id)
         vid = snapshot(db, r, str(body.get("reason") or "手动备份")[:60])
         return {"snapshot_id": vid}
-
-
-def human_writable(r):
-    if r["kind"] == "agent":
-        raise ApiError(403, "这是 Agent 记事本里的笔记，只能由它自己修改；可以复制到你的笔记再改")
-    return r
 
 
 @route("GET", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions")
@@ -146,7 +140,7 @@ def r_version(req, body, doc_id, vid):
 @route("POST", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)/restore")
 def r_restore(req, body, doc_id, vid):
     with state.STORE.tx() as db:
-        r = human_writable(doc_row(db, doc_id))
+        r = doc_row(db, doc_id)
         return doc_public(restore_version(db, r, int(vid), HUMAN, HUMAN_NAME))
 
 
@@ -191,7 +185,8 @@ def r_trash_notes(req, body):
     ids = id_list(body)
     with state.STORE.tx() as db:
         for did in ids:
-            db.execute("UPDATE docs SET deleted_at=? WHERE id=? AND kind='note' AND deleted_at IS NULL", (now(), did))
+            # the owner may delete any note, an agent's included (it goes to that agent's 最近删除)
+            db.execute("UPDATE docs SET deleted_at=? WHERE id=? AND kind IN ('note', 'agent') AND deleted_at IS NULL", (now(), did))
     return {"ok": True}
 
 
@@ -207,8 +202,11 @@ def r_trash_restore(req, body):
     ids = id_list(body)
     with state.STORE.tx() as db:
         for did in ids:
-            r = db.execute("SELECT folder_id FROM docs WHERE id=? AND kind='note'", (did,)).fetchone()
+            r = db.execute("SELECT kind, folder_id FROM docs WHERE id=? AND kind IN ('note', 'agent')", (did,)).fetchone()
             if not r:
+                continue
+            if r["kind"] == "agent":
+                db.execute("UPDATE docs SET deleted_at=NULL WHERE id=?", (did,))
                 continue
             fid = r["folder_id"]
             if fid and not db.execute("SELECT 1 FROM folders WHERE id=?", (fid,)).fetchone():

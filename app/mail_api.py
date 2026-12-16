@@ -449,13 +449,25 @@ def r_agent_notebook_human(req, body, aid):
         a = agent_by_id(db, aid, live=False)
         notes = db.execute("SELECT * FROM docs WHERE kind='agent' AND owner_agent=? AND deleted_at IS NULL "
                            "ORDER BY position, created_at DESC", (aid,)).fetchall()
+        deleted = db.execute("SELECT * FROM docs WHERE kind='agent' AND owner_agent=? AND deleted_at IS NOT NULL "
+                             "ORDER BY deleted_at DESC", (aid,)).fetchall()
         sent = db.execute("SELECT * FROM sends WHERE sender=? ORDER BY created_at DESC LIMIT 200", (aid,)).fetchall()
         grants = db.execute("SELECT * FROM grants WHERE (recipient=? OR sender=?) AND revoked_at IS NULL AND status<>'declined' "
                             "ORDER BY created_at DESC", (aid, aid)).fetchall()
         return {"agent": agent_public(db, a) if not a["deleted_at"] else party(db, aid),
                 "notes": [note_meta(db, r, with_visibility=True) for r in notes],
+                "deleted": [note_meta(db, r) for r in deleted], "keep_days": TRASH_TTL // 86400,
                 "received": received_list(db, aid), "sent": [send_public(db, s) for s in sent],
                 "grants": [grant_public(db, g) for g in grants]}
+
+
+@route("POST", "/api/agents/" + AID + "/notebook")
+def r_agent_notebook_create(req, body, aid):
+    """The owner writes a new note straight into an agent's notebook."""
+    with state.STORE.tx() as db:
+        agent_by_id(db, aid)
+        r = create_agent_note(db, aid, HUMAN, HUMAN_NAME, body.get("title", ""), body.get("content", ""))
+        return note_meta(db, r, with_visibility=True)
 
 
 @route("GET", "/api/mail/notes/" + NID)

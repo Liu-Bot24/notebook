@@ -1591,7 +1591,9 @@
     App.agBadge = n;
     const b = $('.tabs .ag-badge'); if (b) b.textContent = n ? String(n) : '';
   }
-  const agBack = () => (history.state && history.state.pane === 'editor' && window.innerWidth <= 820 ? history.back() : setPane('list'));
+  // an agent note open for editing uses App.ctl (autosave, polling, flush on leave); save it before switching away
+  function agDropCtl() { const c = App.ctl; App.ctl = null; return c ? c.flush() : Promise.resolve(); }
+  const agBack = () => (agDropCtl(), history.state && history.state.pane === 'editor' && window.innerWidth <= 820 ? history.back() : setPane('list'));
 
   function renderAgents() {
     const main = $('#main');
@@ -1641,6 +1643,7 @@
         (AG.list || []).length ? null : h('div', { class: 'hint ag-empty', text: '还没有 Agent 接入。在速记、笔记或提醒里点「分享」生成分享码，Agent 接入后会自动有自己的记事本。' })));
   }
   function selectAg(id) {
+    agDropCtl();
     AG.sel = id; store.set('agSel', id); AG.noteId = null; AG.sendId = null;
     AG.approvals = AG.inbox = AG.book = null;
     renderAgSide(); renderAgList(); renderAgView();
@@ -1782,7 +1785,8 @@
     h('div', { class: 'pane-head' }, seg));
     const empty = (t) => body.append(h('div', { class: 'empty', text: t }));
     if (AG.sec === 'notes') {
-      if (!b.notes.length) { empty('它的记事本还是空的。'); return; }
+      body.append(h('div', { class: 'mi-acts' }, h('button', { class: 'btn', text: '＋ 新建笔记', onclick: () => newAgNote(a) })));
+      if (!b.notes.length) empty('它的记事本还是空的。');
       const ul = h('ul', { class: 'note-list' });
       for (const n of b.notes) {
         const li = h('li', { class: 'note-item' + (AG.noteId === n.id ? ' on' : '') },
@@ -1793,6 +1797,18 @@
         ul.append(li);
       }
       body.append(ul);
+      if ((b.deleted || []).length) {
+        body.append(h('div', { class: 'list-sec', text: '最近删除（' + b.keep_days + ' 天后自动清除）' }));
+        const dl = h('ul', { class: 'note-list' });
+        for (const n of b.deleted) {
+          const li = h('li', { class: 'note-item' + (AG.noteId === n.id ? ' on' : '') },
+            h('div', { class: 'body' }, h('div', { class: 't', text: n.title || '无标题' }),
+              h('div', { class: 's' }, h('b', { text: '删除于 ' + fmtTime(n.deleted_at) }), n.snippet || '（空）')));
+          li.addEventListener('click', () => openAgNote(n.id, true));
+          dl.append(li);
+        }
+        body.append(dl);
+      }
     } else if (AG.sec === 'received') {
       if (!b.received.length) { empty('还没有收到过别人发来的笔记。'); return; }
       for (const r of b.received) {
@@ -1915,7 +1931,22 @@
   function markListOn() {
     document.querySelectorAll('#ag-list .on').forEach((el) => el.classList.remove('on'));
   }
+  async function newAgNote(a) {
+    try {
+      const n = await api('POST', '/api/agents/' + a.id + '/notebook', { title: '', content: '' });
+      await loadAgList(true);
+      openAgNote(n.id, true);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function agNoteAct(path, ids, msg) {
+    try { await api('POST', path, { ids }); toast(msg); } catch (e) { toast(e.message, true); return; }
+    AG.noteId = null; await agDropCtl();
+    const pane = $('#ag-view'); if (pane) { pane.textContent = ''; pane.append(h('div', { class: 'placeholder-pane', text: '选择一篇笔记或一封投递查看' })); }
+    setPane('list');
+    loadAgList(true);
+  }
   async function openAgNote(nid, user) {
+    if (App.ctl && App.ctl.id !== nid) await agDropCtl();
     AG.noteId = nid; AG.sendId = null;
     markListOn();
     if (user) setPane('editor', true);
@@ -1924,26 +1955,58 @@
     try { d = await api('GET', '/api/mail/notes/' + nid); } catch (e) { pane.textContent = ''; pane.append(h('div', { class: 'placeholder-pane', text: e.message })); return; }
     if (AG.noteId !== nid) return;
     const isMine = d.kind === 'note';
+    const editable = d.kind === 'agent' && !d.deleted_at;    // the owner edits any agent's note in place
     const reload = () => openAgNote(nid, false);
+    const status = h('div', { class: 'status', text: (isMine ? '你的笔记' : shortName(d.owner) + ' 的记事本') + (d.deleted_at ? ' · 已删除' : '') });
+    let ctl = null;
+    if (editable) {
+      const conflict = h('div', { class: 'conflict', hidden: true });
+      const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: '300' });
+      const richEl = h('div');
+      const rich = new Rich(richEl, { placeholder: '正文…可以直接粘贴图片' });
+      title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); richEl.focus(); } });
+      ctl = new DocCtl({ rich, title, status, conflict, onMeta: (r, b) => {
+        const n = AG.book && (AG.book.notes || []).find((x) => x.id === r.id);
+        if (n && b.title != null && n.title !== b.title) { n.title = b.title; renderAgList(); }
+      } });
+      ctl.parts = [conflict, title, richEl];
+    }
+    const agMore = h('button', { class: 'icon-btn', text: '⋯' });
+    agMore.addEventListener('click', () => menu(agMore, d.deleted_at ? [
+      { label: '恢复', action: () => agNoteAct('/api/trash/restore', [d.id], '已恢复') },
+      '-',
+      { label: '永久删除', danger: true, action: async () => {
+        if (await confirmBox('永久删除', '永久删除这份笔记和它的全部历史备份，不能撤销。', '永久删除', true)) agNoteAct('/api/trash/purge', [d.id], '已永久删除');
+      } },
+    ] : [
+      ...(ctl ? [{ label: '历史', action: () => openHistory(ctl) }] : []),
+      '-',
+      { label: '删除笔记', danger: true, action: async () => {
+        if (!await confirmBox('删除笔记', '把这篇笔记移到「' + shortName(d.owner) + '」记事本的最近删除？30 天内可以恢复。', '删除', true)) return;
+        if (ctl) await ctl.flush();
+        agNoteAct('/api/notes/trash', [d.id], '已移到最近删除');
+      } },
+    ]));
     const bar = h('div', { class: 'editor-bar' },
       h('button', { class: 'icon-btn back-btn', text: '‹ 返回', onclick: agBack }),
-      h('div', { class: 'status', text: (isMine ? '你的笔记' : shortName(d.owner) + ' 的记事本') + (d.deleted_at ? ' · 已删除' : '') }),
+      status,
       h('div', { class: 'spacer' }),
-      d.deleted_at ? null : h('button', { class: 'icon-btn on', text: '发送给…', onclick: () => openSendDialog(d, reload) }),
+      d.deleted_at ? null : h('button', { class: 'icon-btn on', text: '发送给…', onclick: async () => { if (ctl) await ctl.flush(); openSendDialog(d, reload); } }),
       h('button', { class: 'icon-btn', text: isMine ? '在笔记中打开' : '存到我的笔记', onclick: async () => {
         if (isMine) { App.noteId = d.id; store.set('noteId', d.id); App.folder = 'all'; store.set('folder', App.folder); App.pane = 'editor'; switchView('notes'); return; }
-        try { await api('POST', '/api/notes/' + d.id + '/copy', {}); toast('已存到「笔记」'); } catch (e) { toast(e.message, true); }
-      } }));
+        try { if (ctl) await ctl.flush(); await api('POST', '/api/notes/' + d.id + '/copy', {}); toast('已存到「笔记」'); } catch (e) { toast(e.message, true); }
+      } }), isMine ? null : agMore);
     const inner = h('div', { class: 'editor-inner' },
-      h('h1', { class: 'view-title', text: d.title || '无标题' }),
+      ctl ? null : h('h1', { class: 'view-title', text: d.title || '无标题' }),
       h('div', { class: 'view-meta' }, '作者 ', h('b', { text: partyName(d.owner) }), ' · 更新于 ' + fmtTime(d.updated_at),
         d.visibility ? h('span', { class: 'vis vis-' + d.visibility, text: VIS[d.visibility] }) : null,
         d.copied_from ? h('span', { class: 'vis', text: '复制来的' }) : null));
     const thread = d.thread || [];
+    if (ctl) inner.append(...ctl.parts);
     if (thread.length > 1) {
       inner.append(h('div', { class: 'list-sec flush', text: '往来（' + thread.length + ' 篇，按时间）' }));
       for (const t of thread) inner.append(threadCard(t, t.id === d.id));
-    } else {
+    } else if (!ctl) {
       const richEl = h('div');
       new Rich(richEl, { readOnly: true }).setText(d.content);
       inner.append(h('div', { class: 'view-body' }, richEl));
@@ -1954,8 +2017,13 @@
     inner.append(box);
     pane.textContent = '';
     pane.append(h('div', { class: 'editor-wrap' }, bar, h('div', { class: 'editor-scroll' }, inner)));
+    if (ctl) {
+      App.ctl = ctl;
+      try { await ctl.open(d.id); } catch (e) { toast(e.message, true); }
+    }
   }
   async function openInboxItem(sid, user) {
+    await agDropCtl();
     AG.sendId = sid; AG.noteId = null;
     markListOn();
     if (user) setPane('editor', true);
