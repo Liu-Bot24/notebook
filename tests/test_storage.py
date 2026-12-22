@@ -21,7 +21,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from test_api import ROOT, Client, PASS, free_port, start_server, util
-from app import db, maintenance, state
+from app import config, db, maintenance
 from app.external import HttpStorage, S3Storage
 from app.storage import LocalStorage, Storage
 
@@ -204,8 +204,8 @@ class ImageFlows(unittest.TestCase):
                 self.assertEqual(me.call("GET", "/img/" + up["key"])[1], PNG)
 
     def test_local_cleanup(self):
-        with patch.dict(os.environ, NOTEBOOK_IMAGE_DIR=str(self.root / "store")), patch.object(state, "STORAGE", Storage()):
-            backend = state.STORAGE.writer
+        with patch.dict(os.environ, NOTEBOOK_IMAGE_DIR=str(self.root / "store")), patch.object(config, "_current", config.Site(storage=Storage())):
+            backend = config.site().storage.writer
             conn = db.Store(str(self.root / "notebook.db"))
             self.addCleanup(conn.conn.close)
             backend.write(KEY, PNG, "image/png")

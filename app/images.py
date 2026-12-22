@@ -3,7 +3,8 @@ import hmac
 import secrets
 import threading
 
-from .config import IMAGE_BASE_URL, HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES, PUBLIC_URL
+from .config import site
+from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES
 from .qiniu import Qiniu
 from .util import ApiError, site_time, log, now
 from . import state
@@ -16,7 +17,7 @@ _lock = threading.Lock()
 
 
 def sign(scope, key, payload):
-    return hmac.digest(state.STORAGE.signing_key, ("%s:%s:%s" % (scope, key, payload)).encode(), "sha256").hex()
+    return hmac.digest(site().storage.signing_key, ("%s:%s:%s" % (scope, key, payload)).encode(), "sha256").hex()
 
 
 def validate(scope, key, token):
@@ -29,7 +30,7 @@ def validate(scope, key, token):
 
 
 def issue_upload(body, uploader):
-    storage = state.STORAGE
+    storage = site().storage
     if not storage.writer:
         raise ApiError(503, "图片上传已关闭")
     mime = str(body.get("mime") or "").lower()
@@ -54,8 +55,8 @@ def issue_upload(body, uploader):
     else:
         payload = "%d.%d.%s" % (t + 900, size, uploader)
         path = "/api/images/content/" + key
-        result.update(method="PUT", upload_url=PUBLIC_URL + path, upload_path=path,
-                      token=payload + "." + sign("put", key, payload))
+        result.update(method="PUT", upload_url=site().public_url + path, upload_path=path,
+                      token=payload + "." + sign("put:" + storage.active, key, payload))
     return result
 
 
@@ -78,7 +79,7 @@ def r_upload_token(req, body):
 def r_put(req, body, key):
     req.close_connection = True  # never interpret an unread or oversized body as a new request
     token = req.headers.get("X-Upload-Token", "")
-    _, expected, uploader = validate("put", key, token).split(".", 2)
+    _, expected, uploader = validate("put:" + site().storage.active, key, token).split(".", 2)
     lengths = req.headers.get_all("Content-Length", [])
     if (req.headers.get("Transfer-Encoding") or len(lengths) != 1 or not lengths[0].isdigit()
             or not lengths[0].isascii() or len(lengths[0]) > 12):
@@ -104,13 +105,13 @@ def r_put(req, body, key):
         if len(data) != size or not matches(data, mime):
             raise ApiError(400, "图片内容与格式不符")
         try:
-            locator = state.STORAGE.writer.write(key, data, mime)
+            locator = site().storage.writer.write(key, data, mime)
         except Exception as exc:
             log.error("image upload failed: %s", type(exc).__name__)
             raise ApiError(502, "图片存储写入失败，请检查存储设置") from None
         with state.STORE.tx() as db:
             db.execute("INSERT INTO images(key,created_at,mime,size,uploader,storage,locator) VALUES(?,?,?,?,?,?,?)",
-                       (key, now(), mime, size, uploader, state.STORAGE.active, locator))
+                       (key, now(), mime, size, uploader, site().storage.active, locator))
         return {"key": key}
     finally:
         with _lock:
@@ -120,14 +121,14 @@ def r_put(req, body, key):
 def resolve(db, key):
     row = db.execute("SELECT storage,locator FROM images WHERE key=?", (key,)).fetchone()
     if row:
-        return state.STORAGE.profiles.get(row["storage"]), row["locator"]
+        return site().storage.profiles.get(row["storage"]), row["locator"]
     # Legacy imports can reference an existing Qiniu key without an images row.
-    return state.STORAGE.profiles.get("qiniu"), ""
+    return site().storage.profiles.get("qiniu"), ""
 
 
 def signed_url(key):
     expires = str(int(now()) + IMAGE_URL_TTL)
-    return "%s/api/images/file/%s?t=%s.%s" % (IMAGE_BASE_URL or PUBLIC_URL, key, expires, sign("get", key, expires))
+    return "%s/api/images/file/%s?t=%s.%s" % (site().image_base_url or site().public_url, key, expires, sign("get", key, expires))
 
 
 def image_urls(keys):
@@ -149,7 +150,7 @@ def serve(req, key, via_cdn=False):
         raise ApiError(404, "找不到图片存储")
     headers = [("Cache-Control", "private, no-store"), ("Content-Security-Policy", "default-src 'none'; sandbox")]
     url = store.download_url(key, locator)
-    if not url and via_cdn and IMAGE_BASE_URL:
+    if not url and via_cdn and site().image_base_url:
         url = signed_url(key)
     if url:
         req.send_bytes(302, b"", "text/plain", [("Location", url)] + headers + list(req.extra_headers))

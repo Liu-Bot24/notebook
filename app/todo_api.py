@@ -9,7 +9,8 @@ import time
 import urllib.parse
 
 from .calendar_zone import timezone_lines
-from .config import ALLDAY_REMIND, SITE_TZ, EXT_KEY_RE, HUMAN, MAX_BATCH, PUBLIC_URL, TID, TODO_LIVE, TRASH_TTL, TZ_NAME
+from .config import site
+from .config import EXT_KEY_RE, HUMAN, MAX_BATCH, TID, TODO_LIVE, TRASH_TTL
 from .util import ApiError, id_list, now
 from .db import meta_get
 from . import state
@@ -57,9 +58,9 @@ def ics_utc(ts):
 
 
 def build_ics(rows):
-    host = urllib.parse.urlsplit(PUBLIC_URL).hostname or "notebook"
+    host = urllib.parse.urlsplit(site().public_url).hostname or "notebook"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//notebook//reminders//ZH", "CALSCALE:GREGORIAN",
-             "METHOD:PUBLISH", "X-WR-CALNAME:提醒", "X-WR-TIMEZONE:" + TZ_NAME,
+             "METHOD:PUBLISH", "X-WR-CALNAME:提醒", "X-WR-TIMEZONE:" + site().timezone,
              "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M"]
     lines.extend(timezone_lines(site_now().year))
     for r in rows:
@@ -69,7 +70,7 @@ def build_ics(rows):
               "LAST-MODIFIED:" + ics_utc(r["updated_at"]), "SEQUENCE:%d" % r["version"],
               "SUMMARY:" + ics_escape(("✓ " if done else "") + r["text"])]
         if r["due_time"]:
-            ev += ["DTSTART;TZID=%s:%s" % (TZ_NAME, due_instant(d, r["due_time"]).strftime("%Y%m%dT%H%M%S")), "DURATION:PT30M"]
+            ev += ["DTSTART;TZID=%s:%s" % (site().timezone, due_instant(d, r["due_time"]).strftime("%Y%m%dT%H%M%S")), "DURATION:PT30M"]
         else:
             ev += ["DTSTART;VALUE=DATE:" + d.strftime("%Y%m%d"),
                    "DTEND;VALUE=DATE:" + (d + datetime.timedelta(days=1)).strftime("%Y%m%d"), "TRANSP:TRANSPARENT"]
@@ -82,13 +83,13 @@ def build_ics(rows):
                 rr += ";BYDAY=" + ",".join(rule["byday"])
             if rule["until"]:
                 if r["due_time"]:  # RFC 5545: with a TZID start, UNTIL is a UTC date-time
-                    end = datetime.datetime.combine(rule["until"], datetime.time(23, 59, 59), SITE_TZ)
+                    end = datetime.datetime.combine(rule["until"], datetime.time(23, 59, 59), site().zone)
                     rr += ";UNTIL=" + end.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 else:
                     rr += ";UNTIL=" + rule["until"].strftime("%Y%m%d")
             ev.append("RRULE:" + rr)
         if r["alert_minutes"] is not None and not done:
-            trig = -r["alert_minutes"] if r["due_time"] else ALLDAY_REMIND - r["alert_minutes"]
+            trig = -r["alert_minutes"] if r["due_time"] else site().allday_remind - r["alert_minutes"]
             ev += ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + ics_escape(r["text"]),
                    "TRIGGER:" + ics_duration(trig), "END:VALARM"]
         ev.append("END:VEVENT")
@@ -101,7 +102,7 @@ def calendar_info(db):
     tok = meta_get(db, "ics_token")
     if not tok:
         return {"enabled": False}
-    url = "%s/api/calendar/%s.ics" % (PUBLIC_URL, tok)
+    url = "%s/api/calendar/%s.ics" % (site().public_url, tok)
     return {"enabled": True, "url": url, "webcal": re.sub(r"^https?://", "webcal://", url)}
 
 
@@ -123,7 +124,7 @@ def r_todos(req, body):
         if (req.query.get("sort") or [""])[0] == "due":
             open_rows.sort(key=lambda r: (r["due_date"] is None, r["due_date"] or "", r["due_time"] or "", r["position"]))
         n = site_now()
-        out = {"items": [todo_public(r, n) for r in open_rows + done_rows], "timezone": TZ_NAME, "now": iso_site(n)}
+        out = {"items": [todo_public(r, n) for r in open_rows + done_rows], "timezone": site().timezone, "now": iso_site(n)}
         out.update(todo_counts(db))
         return out
 
@@ -177,7 +178,7 @@ def r_todo_changes(req, body):
         cursor = rows[-1]["seq"] if rows else max(since, int(meta_get(db, "todo_seq") or 0))
         n = site_now()
         return {"items": [todo_public(r, n) for r in rows], "cursor": cursor, "has_more": more,
-                "timezone": TZ_NAME, "now": iso_site(n)}
+                "timezone": site().timezone, "now": iso_site(n)}
 
 
 @todo_route("GET", "/due")
@@ -219,7 +220,7 @@ def r_todo_due(req, body):
                                 "occurrence_date": d.isoformat(), "due_at": iso_site(due), "remind_at": iso_site(rem),
                                 "all_day": not r["due_time"], "title": r["text"], "item": item})
     entries.sort(key=lambda e: datetime.datetime.fromisoformat(e["remind_at" if field == "remind" else "due_at"]))
-    return {"items": entries, "from": iso_site(frm), "to": iso_site(to), "field": field, "timezone": TZ_NAME}
+    return {"items": entries, "from": iso_site(frm), "to": iso_site(to), "field": field, "timezone": site().timezone}
 
 
 @todo_route("GET", "/lookup")

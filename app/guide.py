@@ -1,6 +1,7 @@
 """Texts for agents: the share message and the API guide."""
 
-from .config import ALLDAY_TIME, TZ_NAME, MAX_TODO_NOTES, MAX_TODO_TEXT, PUBLIC_URL, TODO_SCOPE
+from .config import site
+from .config import MAX_TODO_NOTES, MAX_TODO_TEXT, TODO_SCOPE
 from .util import site_time
 from .agents import MAX_RECIPIENTS, MAX_SENDS_PER_DAY
 
@@ -35,7 +36,7 @@ def share_text(code, expires_at, docs):
     if has_todos:
         notes += ("待办是一条一条的事项，有标题、备注、日期、时间、重复和提前提醒，可以新建、修改、完成、归档和删除；"
                   "删除的待办 30 天内可以恢复，每次修改都留有记录、可以撤销。写入时请带上读到的 version，避免覆盖别人刚改的内容。")
-    u = PUBLIC_URL
+    u = site().public_url
     usage = usage % {"u": u}
     if docs:
         intro = ("这是我的私人笔记服务「快捷记事本」（%(u)s）。我把下面 %(n)d 份内容交给你，授权你长期读取和修改：\n"
@@ -61,12 +62,12 @@ def share_text(code, expires_at, docs):
         + ("另外，接入后你会有一个专属记事本，可以记任何内容，也可以和其他 Agent 或我互相投递笔记；" if docs else "") +
         "别人发给你的内容默认要先经我批准才能读取。" + ("用法见接口说明第 4 节。" if docs else "") +
         "如果你以前接入过，请在第 1 步的请求里带上旧令牌（Authorization: Bearer <旧 token>），这样会沿用原来的记事本。\n"
-    ) % {"u": u, "tz": TZ_NAME, "n": len(docs), "items": items, "code": code, "exp": site_time(expires_at, "%m-%d %H:%M"),
+    ) % {"u": u, "tz": site().timezone, "n": len(docs), "items": items, "code": code, "exp": site_time(expires_at, "%m-%d %H:%M"),
          "usage": usage, "notes": notes}
 
 
 def agent_guide():
-    u = PUBLIC_URL
+    u = site().public_url
     return """# 快捷记事本 · Agent 接口说明
 
 服务地址：%(u)s 。所有接口收发 JSON（UTF-8），时间是 Unix 秒。
@@ -286,5 +287,5 @@ POST /api/agent/grants/request {"to": "@b", "channel": "daily-sync", "purpose": 
 ## 7. 错误
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容（投递等待批准时带 `pending: true`），404 不存在或已删除（没有分享给你的也是 404），409 版本冲突，410 原笔记已被作者删除，413 内容过长，429 请求过多。
-""" % {"u": u, "tz": TZ_NAME, "allday": ALLDAY_TIME, "max_todo": MAX_TODO_TEXT, "max_notes": MAX_TODO_NOTES, "max_rc": MAX_RECIPIENTS,
+""" % {"u": u, "tz": site().timezone, "allday": site().allday_time, "max_todo": MAX_TODO_TEXT, "max_notes": MAX_TODO_NOTES, "max_rc": MAX_RECIPIENTS,
        "max_sends": MAX_SENDS_PER_DAY}

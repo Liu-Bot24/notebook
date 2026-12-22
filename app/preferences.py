@@ -1,0 +1,231 @@
+"""Owner settings: deployment defaults plus atomic, private, per-site overrides."""
+import copy
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import config
+from .external import HttpStorage, S3Storage
+from .qiniu import Qiniu
+from .settings import origin
+from .storage import Storage
+from .util import ApiError
+
+FILE = Path(config.DATA_DIR) / "web-settings.json"
+LOCK = threading.RLock()
+_base = None
+_saved = {}
+_current = None
+_generation = ""
+FIELDS = {"public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
+          "timezone", "allday_time", "storage"}
+SENSITIVE = {"public_url", "image_base_url", "domains", "new_profile"}
+
+
+def require(ok, message):
+    if not ok:
+        raise ApiError(400, message)
+
+
+def address(value, path=False, optional=False):
+    if optional and value == "":
+        return ""
+    require(isinstance(value, str) and 0 < len(value) <= 512 and value.isascii(), "请填写完整的 HTTPS 地址")
+    try:
+        host = origin(value, allow_path=path)
+        parsed = urlsplit(host)
+        if not parsed.hostname or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname):
+            raise ValueError
+        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
+            raise ValueError
+    except ValueError:
+        raise ApiError(400, "地址须使用 HTTPS，且不能带账号、参数或片段。站点和图片源只填域名及端口。") from None
+    return value.rstrip("/")
+
+
+def validate(fields):
+    require(isinstance(fields, dict) and fields.keys() <= FIELDS, "有不支持的设置项")
+    values = {}
+    for key, v in fields.items():
+        if key == "timezone":
+            require(isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9_+/-]{1,80}", v), "请填写 IANA 时区名称")
+            try:
+                values["zone"] = config.timezone_for(v)
+            except ValueError:
+                raise ApiError(400, "无法识别该时区，请检查名称或安装 tzdata") from None
+        elif key == "allday_time":
+            require(isinstance(v, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", v), "请选择有效的提醒时间")
+        elif key == "image_gc":
+            require(type(v) is bool, "自动清理必须是开关")
+        elif key == "source_labels":
+            require(isinstance(v, dict) and len(v) <= 50, "最多设置 50 个来源")
+            require(all(config.EXT_KEY_RE.fullmatch(k) and isinstance(s, str) and 1 <= len(s.strip()) <= 50
+                        and s.isprintable() for k, s in v.items()), "来源标识应为小写字母、数字或 ._-，名称为 1 到 50 个字符")
+            v = tuple((k, s.strip()) for k, s in v.items())
+        elif key == "image_sources":
+            require(isinstance(v, list) and len(v) <= 32, "最多添加 32 个 HTTPS 图片源")
+            v = tuple(dict.fromkeys(address(s) for s in v))
+            require(all(s.startswith("https://") for s in v) and sum(map(len, v)) <= 2048, "外链图片源只允许 HTTPS，总长度不能超过 2048")
+        elif key in ("public_url", "image_base_url"):
+            v = address(v, optional=key == "image_base_url")
+        elif key == "storage":
+            require(isinstance(v, str), "请选择存储方式")
+            continue
+        values[key] = v
+    return replace(config.DEFAULT_SITE, **values)
+
+
+def new_profile(data):
+    require(isinstance(data, dict), "请填写存储配置")
+    data = dict(data)
+    name = data.pop("name", "")
+    require(isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_-]{0,39}", name)
+            and name not in ("local", "qiniu", "disabled"), "配置名须以小写字母开头，最多 40 位，请勿使用内置名称")
+    require(all(isinstance(v, str) and len(v) <= 2048 and v.isprintable() for v in data.values()),
+            "存储字段过长或包含不可用的字符")
+    kind = data.get("type")
+    common = {"type", "access_key", "secret_key", "bucket"}
+    if kind in ("s3", "qiniu"):
+        require(data.get("access_key") and data.get("secret_key"), "请填写访问密钥和私密密钥")
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", data.get("bucket", "")), "请填写有效的存储桶名称")
+        region = data.get("region", "")
+        require(re.fullmatch(r"[a-zA-Z0-9-]{1,60}", region), "请填写存储区域")
+        if kind == "qiniu":
+            require(data.keys() <= common | {"region", "upload_url", "download_base"}, "七牛配置字段无效")
+            data["s3_region"] = data.pop("region")
+            data["upload_url"] = address(data.get("upload_url"))
+            require(urlsplit(data["upload_url"]).hostname.endswith((".qiniup.com", ".qiniu.com")), "请填写七牛官方上传地址")
+            data["download_base"] = address(data.get("download_base", ""), path=True, optional=True)
+        else:
+            require(data.keys() <= common | {"region", "endpoint", "prefix", "addressing_style", "public_base"}, "S3 配置字段无效")
+            require(importlib.util.find_spec("boto3") is not None, "服务器缺少 S3 组件 boto3")
+            require(data.get("addressing_style", "auto") in ("auto", "virtual", "path"), "S3 路径风格无效")
+            for k in ("endpoint", "public_base"):
+                data[k] = address(data.get(k, ""), path=True, optional=True)
+    elif kind == "http":
+        require(data.keys() <= {"type", "method", "upload_url", "download_base", "file_field", "url_field",
+                                "delete_base", "authorization", "read_authorization", "public"}, "图床配置字段无效")
+        require(data.get("method") in ("POST", "PUT"), "请指定上传方法")
+        for k in ("upload_url", "download_base", "delete_base"):
+            data[k] = address(data.get(k, ""), path=True, optional=k == "delete_base")
+        for k, target in (("authorization", "headers"), ("read_authorization", "read_headers")):
+            value = data.pop(k, "")
+            require(value.isascii(), "认证头只支持 ASCII 字符")
+            if value:
+                data[target] = {"Authorization": value}
+        if data["method"] == "POST":
+            require(re.fullmatch(r"[\w.-]+", data.get("url_field", ""), re.ASCII), "请填写返回地址的 JSON 字段")
+        data["public"] = data.get("public") == "1"
+    else:
+        raise ApiError(400, "请选择有效的外部存储类型")
+    return name, data
+
+
+def build(data):
+    fields = data.get("fields", {})
+    values = validate(fields)
+    storage = _base.configured(values, fields.get("storage", _base.active), data.get("profiles", {}), data.get("domains", {}))
+    require(len(storage.image_origins) < 4096, "图片域名列表过长")
+    return replace(values, storage=storage)
+
+
+def initialize():
+    global _base, _saved, _current, _generation
+    with LOCK:
+        _base = Storage()
+        _saved = json.loads(FILE.read_text(encoding="utf8")) if FILE.exists() else {}
+        _current = build(_saved)
+        _generation = secrets.token_hex(12)
+        config.publish(_current)
+        return _current
+
+
+def describe(name, backend):
+    info = {"name": name, "managed": name in _saved.get("profiles", {})}
+    if isinstance(backend, Qiniu):
+        info.update(type="qiniu", region=backend.region, bucket=backend.bucket,
+                    upload_url=backend.upload_url, domain=backend.download_base)
+    elif isinstance(backend, S3Storage):
+        info.update(type="s3", bucket=backend.bucket, region=backend.client.meta.region_name,
+                    prefix=backend.prefix, domain=backend.cdn or "")
+    elif isinstance(backend, HttpStorage):
+        info.update(type="http", method=backend.method, upload_url=origin(backend.upload, allow_path=True),
+                    download_base=origin(backend.download, allow_path=True), public=backend.public)
+    else:
+        info.update(type="local")
+    return info
+
+
+def public():
+    with LOCK:
+        s = _current
+        values = {k: getattr(s, k) for k in FIELDS - {"storage", "source_labels"}}
+        values.update(storage=s.storage.active, source_labels=dict(s.source_labels))
+        return {"version": _generation, "values": values,
+                "profiles": [describe(k, b) for k, b in s.storage.profiles.items()],
+                "s3_available": importlib.util.find_spec("boto3") is not None}
+
+
+def persist(data):
+    # Keep the old file and running state intact if serialization or disk writes fail.
+    fd, path = tempfile.mkstemp(prefix=".web-settings-", dir=FILE.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf8") as f:
+            if os.name == "nt":
+                import getpass
+                subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", getpass.getuser() + ":F",
+                                "*S-1-5-18:F"], check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path, FILE)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+def update(version, changes):
+    global _saved, _current, _generation
+    with LOCK:
+        if version != _generation:
+            raise ApiError(409, "设置已在其他页面更新，请重新打开设置")
+        require(isinstance(changes, dict) and changes.keys() <= FIELDS | SENSITIVE, "不支持的设置项")
+        data = copy.deepcopy(_saved)
+        fields = data.setdefault("fields", {})
+        for k in changes.keys() & FIELDS:
+            if changes[k] is None:
+                fields.pop(k, None)
+            else:
+                fields[k] = changes[k]
+        if "new_profile" in changes:
+            name, cfg = new_profile(changes["new_profile"])
+            require(name not in _current.storage.profiles, "此配置名已存在，请换一个名称")
+            require(len(data.get("profiles", {})) < 24, "网页存储配置最多 24 个")
+            data.setdefault("profiles", {})[name] = cfg
+            fields["storage"] = name
+        if "domains" in changes:
+            require(isinstance(changes["domains"], dict), "CDN 配置无效")
+            for name, url in changes["domains"].items():
+                require(name in _current.storage.profiles, "存储配置不存在")
+                data.setdefault("domains", {})[name] = address(url, path=True, optional=True)
+        try:
+            candidate = build(data)
+        except ApiError:
+            raise
+        except Exception:
+            raise ApiError(400, "存储配置无效，请检查配置名称、区域、路径与服务地址") from None
+        try:
+            persist(data)
+        except (OSError, subprocess.SubprocessError):
+            raise ApiError(500, "设置未保存，请检查数据目录的写入权限") from None
+        _saved, _current, _generation = data, candidate, secrets.token_hex(12)
+        config.publish(candidate)
+        return public()

@@ -10,7 +10,7 @@ import secrets
 import time
 import uuid
 
-from .config import SITE_TZ
+from .config import site
 
 
 log = logging.getLogger("notebook")
@@ -37,7 +37,7 @@ def new_id():
 
 
 def site_time(ts, fmt="%Y-%m-%d %H:%M"):
-    return datetime.datetime.fromtimestamp(ts, SITE_TZ).strftime(fmt)
+    return datetime.datetime.fromtimestamp(ts, site().zone).strftime(fmt)
 
 
 def b64u(data):

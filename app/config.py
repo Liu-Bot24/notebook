@@ -1,6 +1,9 @@
 """Paths, environment settings and limits."""
 
 import datetime
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import ipaddress
 import os
 import re
@@ -63,21 +66,23 @@ TODO_ITEM = {"id": TODO_SCOPE, "kind": TODO_SCOPE, "title": "提醒"}
 TODO_LIVE = "deleted_at IS NULL AND archived_at IS NULL"
 TID = "(?P<tid>[0-9a-f]{16})"
 TZ_NAME = os.getenv("NOTEBOOK_TIMEZONE", "Asia/Shanghai")
-try:
-    from zoneinfo import ZoneInfo
-    SITE_TZ = ZoneInfo(TZ_NAME)
-except (ImportError, KeyError):
-    # Keep the original zero-dependency setup usable on machines without tzdata.
-    if TZ_NAME == "Asia/Shanghai":
-        SITE_TZ = datetime.timezone(datetime.timedelta(hours=8), "CST")
-    elif TZ_NAME == "UTC":
-        SITE_TZ = datetime.timezone.utc
-    else:
-        raise ValueError("时区不可用，请检查 NOTEBOOK_TIMEZONE 并使用 Python 3.9+ 和 tzdata") from None
+
+
+def timezone_for(name):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except (ImportError, KeyError):
+        if name == "Asia/Shanghai":
+            return datetime.timezone(datetime.timedelta(hours=8), "CST")
+        if name == "UTC":
+            return datetime.timezone.utc
+        raise ValueError("时区不可用，请检查时区名称及 tzdata 安装") from None
+
+
 ALLDAY_TIME = os.getenv("NOTEBOOK_ALLDAY_TIME", "09:00")
 if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", ALLDAY_TIME):
     raise ValueError("NOTEBOOK_ALLDAY_TIME 应为 HH:MM")
-ALLDAY_REMIND = int(ALLDAY_TIME[:2]) * 60 + int(ALLDAY_TIME[3:])
 MAX_TODO_NOTES = 5000
 MAX_SOURCE_TEXT = 2000
 MAX_ALERT = 28 * 1440
@@ -91,3 +96,44 @@ WD_CN = "一二三四五六日"
 FREQ_UNIT = {"DAILY": "天", "WEEKLY": "周", "MONTHLY": "个月", "YEARLY": "年"}
 EXT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 SYSTEM_ACTOR = ("system", "日期整理")
+
+
+@dataclass(frozen=True)
+class Site:
+    """One consistent view for a request, including settings changed through the UI."""
+    public_url: str = PUBLIC_URL
+    timezone: str = TZ_NAME
+    zone: datetime.tzinfo = timezone_for(TZ_NAME)
+    allday_time: str = ALLDAY_TIME
+    image_base_url: str = IMAGE_BASE_URL
+    image_sources: tuple = tuple(IMAGE_SOURCES)
+    image_gc: bool = IMAGE_GC
+    source_labels: tuple = tuple(SOURCE_LABELS.items())
+    storage: object = None
+
+    @property
+    def allday_remind(self):
+        return int(self.allday_time[:2]) * 60 + int(self.allday_time[3:])
+
+
+DEFAULT_SITE = Site()
+_current = DEFAULT_SITE
+_request = ContextVar("notebook_site", default=None)
+
+
+def site():
+    return _request.get() or _current
+
+
+def publish(value):
+    global _current
+    _current = value
+
+
+@contextmanager
+def snapshot():
+    token = _request.set(_current)
+    try:
+        yield
+    finally:
+        _request.reset(token)

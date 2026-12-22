@@ -13,6 +13,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 
 from .settings import client_ip
+from .config import site, snapshot
 from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, SESSION_TTL, STATIC_DIR
 from .util import ApiError, log, now, sha256_hex
 from .agents import create_agent
@@ -104,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
+        if length < 0 or (self.path.split("?", 1)[0] == "/api/settings" and length > 65536):
+            self.close_connection = True
+            raise ApiError(413, "请求体过大")
         if length > MAX_BODY:
             raise ApiError(413, "请求体过大")
         if length == 0:
@@ -122,6 +126,7 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
 
+    @snapshot()
     def dispatch(self):
         self.extra_headers = []
         self.session = None
@@ -248,9 +253,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/robots.txt":
             self.send_bytes(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
             return
-        csp = ("default-src 'self'; img-src 'self' data: blob: " + state.STORAGE.image_origins + "; "
+        csp = ("default-src 'self'; img-src 'self' data: blob: " + site().storage.image_origins + "; "
                "style-src 'self' 'unsafe-inline'; "
-               "script-src 'self'; connect-src 'self' " + state.STORAGE.upload_origin + "; "
+               "script-src 'self'; connect-src 'self' " + site().storage.upload_origin + "; "
                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.send_bytes(200, state.INDEX_HTML, "text/html; charset=utf-8", [
             ("Cache-Control", "no-store"), ("Content-Security-Policy", csp),

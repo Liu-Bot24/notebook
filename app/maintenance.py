@@ -5,7 +5,8 @@ import os
 import time
 import traceback
 
-from .config import IMAGE_GC, BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
+from .config import site, snapshot
+from .config import BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
 from .util import site_time, log, now
 from . import state
 from .docs import image_keys_in, purge_docs
@@ -14,6 +15,7 @@ from .todos import todo_purge
 
 # ---------------------------------------------------------------- maintenance
 
+@snapshot()
 def maintenance_once(store):
     t = now()
     with store.tx() as db:
@@ -42,7 +44,7 @@ def maintenance_once(store):
 
 def collect_images(store):
     """Delete stored objects that no doc, trashed doc, backup version or sent copy references any more (after a 2-day grace)."""
-    if not IMAGE_GC or state.STORAGE is None or state.STORAGE.active == "disabled":
+    if not site().image_gc or site().storage is None or site().storage.active == "disabled":
         return
     t = now()
     with store.tx() as db:
@@ -60,7 +62,7 @@ def collect_images(store):
     for row in orphans:
         key = row["key"]
         try:
-            backend = state.STORAGE.get(row["storage"])
+            backend = site().storage.get(row["storage"])
             # Multipart hosts may deduplicate different keys to one remote file.
             shared = False
             if row["locator"]:

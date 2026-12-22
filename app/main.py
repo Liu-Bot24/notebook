@@ -9,17 +9,18 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-from .config import AUTH_FILE, SITE_TZ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
+from .config import site
+from .config import AUTH_FILE, DATA_DIR, LISTEN_HOST, LISTEN_PORT, STATIC_DIR, SYSTEM_ACTOR
 from .util import hash_password, load_json_file, log
 from .db import Store
 from . import state
-from .storage import Storage
+from .preferences import initialize
 from .web import Handler, compute_static_version
 from .dates import site_now
 from .todo_text import parse_date_text
 from .todos import todo_group, todo_revert, todo_set
 from .maintenance import maintenance_loop
-from . import human_api, todo_api, images, agent_api, mail_api  # noqa: F401  (registers routes, in this order)
+from . import settings_api, human_api, todo_api, images, agent_api, mail_api  # noqa: F401  (registers routes, in this order)
 
 
 def cli_todo_dates(store, args):
@@ -40,7 +41,7 @@ def cli_todo_dates(store, args):
     n_set = n_skip = 0
     with store.tx() as db:
         for r in db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND due_date IS NULL ORDER BY position").fetchall():
-            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], SITE_TZ).date())
+            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], site().zone).date())
             out = {"id": r["id"], "text": r["text"]}
             if not p.get("due_date"):
                 n_skip += 1
@@ -82,7 +83,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         return init_account()
     if len(sys.argv) > 1 and sys.argv[1] == "check-config":
-        Storage().check_existing()
+        initialize().storage.check_existing()
         auth = load_json_file(AUTH_FILE)
         if not auth.get("username") or not auth.get("password_hash", "").startswith("pbkdf2_sha256$"):
             sys.exit("登录配置无效")
@@ -97,6 +98,7 @@ def main():
         backup_main()
         return
     if len(sys.argv) > 1 and sys.argv[1] == "todo-dates":
+        initialize()
         state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
         sys.exit(cli_todo_dates(state.STORE, sys.argv[2:]))
     if len(sys.argv) > 1:
@@ -104,7 +106,7 @@ def main():
     if not os.path.isfile(AUTH_FILE):
         sys.exit("缺少登录配置，请先执行 python server.py init")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
-    state.STORAGE = Storage()
+    initialize()
     os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
     state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
     state.STATIC_VERSION = compute_static_version()
@@ -113,8 +115,8 @@ def main():
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     threading.Thread(target=maintenance_loop, args=(state.STORE,), daemon=True).start()
     server.daemon_threads = True
-    log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, PUBLIC_URL,
-             state.STORAGE.active)
+    log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, site().public_url,
+             site().storage.active)
     server.serve_forever()
 
 

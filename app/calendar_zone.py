@@ -2,7 +2,7 @@
 import datetime as dt
 from functools import lru_cache
 
-from .config import SITE_TZ, TZ_NAME
+from .config import site
 
 
 def offset(delta):
@@ -12,13 +12,17 @@ def offset(delta):
     return ("%s%02d%02d" % ("-" if seconds < 0 else "+", h, m)) + ("%02d" % s if s else "")
 
 
-@lru_cache(maxsize=4)
 def timezone_lines(year):
+    return _timezone_lines(year, site().timezone, site().zone)
+
+
+@lru_cache(maxsize=8)
+def _timezone_lines(year, name, zone):
     # A rolling subscription is regenerated each year. Keep a bounded horizon
     # for unbounded recurrences and preserve the IANA ID for native clients.
     start = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
     stop = dt.datetime(year + 21, 1, 1, tzinfo=dt.timezone.utc)
-    prev = start.astimezone(SITE_TZ)
+    prev = start.astimezone(zone)
     groups = {}
 
     def record(at, before, after):
@@ -30,19 +34,19 @@ def timezone_lines(year):
     left = start
     while left < stop:
         right = min(left + dt.timedelta(days=1), stop)
-        current = right.astimezone(SITE_TZ)
+        current = right.astimezone(zone)
         if current.utcoffset() != prev.utcoffset():
             lo, hi = 0, 86400
             while hi - lo > 1:
                 mid = (lo + hi) // 2
-                if (left + dt.timedelta(seconds=mid)).astimezone(SITE_TZ).utcoffset() == prev.utcoffset():
+                if (left + dt.timedelta(seconds=mid)).astimezone(zone).utcoffset() == prev.utcoffset():
                     lo = mid
                 else:
                     hi = mid
             # RFC 5545 DTSTART is expressed using the offset before the change.
             record(left + dt.timedelta(seconds=hi) + prev.utcoffset(), prev, current)
         left, prev = right, current
-    lines = ["BEGIN:VTIMEZONE", "TZID:" + TZ_NAME]
+    lines = ["BEGIN:VTIMEZONE", "TZID:" + name]
     for (kind, old, new, name), dates in groups.items():
         lines += ["BEGIN:" + kind, "DTSTART:" + dates[0], "TZOFFSETFROM:" + old,
                   "TZOFFSETTO:" + new, "TZNAME:" + name]

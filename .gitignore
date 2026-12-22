@@ -12,6 +12,8 @@ deploy/private/
 auth.json
 qiniu.json
 storage.json
+web-settings.json
+.web-settings-*
 *.db
 *.db-wal
 *.db-shm

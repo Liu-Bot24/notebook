@@ -4,7 +4,8 @@ import json
 import re
 import secrets
 
-from .config import MAX_VERSIONS, PUBLIC_URL, TODO_SCOPE
+from .config import site
+from .config import MAX_VERSIONS, TODO_SCOPE
 from .util import ApiError, new_id, now, sha256_hex
 from .agents import INTAKE_LABEL, create_agent
 from . import state
@@ -69,8 +70,8 @@ def r_connect(req, body):
         db.execute("UPDATE shares SET used_at=?, connection_id=? WHERE id=?", (t, cid, s["id"]))
         me = {"id": agent["id"], "handle": agent["handle"], "name": agent["name"], "intake": agent["intake"]}
     return {"token": token, "connection_id": cid, "name": name, "docs": docs, "todos": todos, "agent": me,
-            "notebook": PUBLIC_URL + "/api/agent/notebook",
-            "guide": PUBLIC_URL + "/api/agent/guide",
+            "notebook": site().public_url + "/api/agent/notebook",
+            "guide": site().public_url + "/api/agent/guide",
             "note": "token 长期有效，请保存在私有位置；之后请求带 Authorization: Bearer <token>。"
                     "你另有一个专属记事本（handle @%s），用法见接口说明第 4 节。" % agent["handle"]}
 

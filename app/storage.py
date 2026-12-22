@@ -1,4 +1,5 @@
 """Storage profiles are stable IDs. Switching the default never moves existing objects."""
+import copy
 import os
 import re
 import secrets
@@ -71,14 +72,37 @@ class Storage:
                 if not factory:
                     raise ValueError("不支持的图片存储类型")
                 self.profiles[name] = factory(cfg)
+        self.signing_key = secrets.token_bytes(32)
+        self._configure(IMAGE_SOURCES, IMAGE_BASE_URL)
+
+    def configured(self, values, active, profiles, domains):
+        result = copy.copy(self)
+        result.profiles = self.profiles.copy()
+        result.active = active
+        for name, cfg in profiles.items():
+            if name in result.profiles or name in ("qiniu", "disabled"):
+                raise ValueError("存储名称已占用")
+            result.profiles[name] = {"qiniu": Qiniu, "http": HttpStorage, "s3": S3Storage}[cfg["type"]](cfg)
+        for name, url in domains.items():
+            backend = copy.copy(result.get(name))
+            if isinstance(backend, Qiniu):
+                backend.download_base = url
+            elif isinstance(backend, S3Storage):
+                backend.cdn = url or None
+            else:
+                raise ValueError("该存储不支持独立 CDN 地址")
+            result.profiles[name] = backend
+        result._configure(values.image_sources, values.image_base_url)
+        return result
+
+    def _configure(self, image_sources, image_base_url):
         self.writer = self.profiles.get(self.active)
         if not self.writer and self.active != "disabled":
             raise ValueError("找不到指定的图片存储配置，请核对 NOTEBOOK_IMAGE_STORAGE 和存储文件")
         self.upload_origin = origin(self.writer.upload_url, allow_path=True) if isinstance(self.writer, Qiniu) else ""
-        self.signing_key = secrets.token_bytes(32)
-        sources = set(IMAGE_SOURCES)
-        if IMAGE_BASE_URL:
-            sources.add(IMAGE_BASE_URL)
+        sources = set(image_sources)
+        if image_base_url:
+            sources.add(image_base_url)
         # Determine the actual download origins for CSP without fetching any images.
         for profile in self.profiles.values():
             sample = profile.download_url("n/2000/01/" + "0" * 32 + ".png", "")
