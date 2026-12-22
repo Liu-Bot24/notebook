@@ -3,7 +3,7 @@ import hmac
 import secrets
 import threading
 
-from .config import site
+from .config import UPLOAD_TIMEOUT, site
 from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES
 from .qiniu import Qiniu
 from .util import ApiError, site_time, log, now
@@ -100,8 +100,11 @@ def r_put(req, body, key):
         with state.STORE.tx() as db:
             if db.execute("SELECT 1 FROM images WHERE key=?", (key,)).fetchone():
                 raise ApiError(409, "图片已上传")
-        req.connection.settimeout(60)
-        data = req.rfile.read(size)
+        req.connection.settimeout(UPLOAD_TIMEOUT)
+        try:
+            data = req.rfile.read(size)
+        except TimeoutError:
+            raise ApiError(408, "图片上传超时，请重新上传") from None
         req.body_pending = False
         if len(data) != size or not matches(data, mime):
             raise ApiError(400, "图片内容与格式不符")

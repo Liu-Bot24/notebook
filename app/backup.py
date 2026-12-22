@@ -18,7 +18,7 @@ import time
 import urllib.error
 
 from .config import site
-from .config import DATA_DIR, LEGACY_STORAGE
+from .config import BACKUP_ATTEMPTS, BACKUP_DELAY, DATA_DIR, DB_TIMEOUT, LEGACY_STORAGE
 from .util import site_time
 from .preferences import initialize
 from .external import object_path
@@ -33,7 +33,7 @@ def _add(tar, name, data, mtime):
 
 
 def _database_bytes(path):
-    src = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    src = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT)
     try:
         mem = sqlite3.connect(":memory:")
         try:
@@ -56,18 +56,18 @@ def _database_bytes(path):
 
 def _fetch(backend, key, locator):
     """Image bytes, or None when the bucket no longer has the object. Other failures raise."""
-    for attempt in range(3):
+    for attempt in range(1, BACKUP_ATTEMPTS + 1):
         try:
             return backend.read(key, locator)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
-            if attempt == 2 or e.code < 500:
+            if attempt == BACKUP_ATTEMPTS or e.code < 500:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 2:
+            if attempt == BACKUP_ATTEMPTS:
                 raise
-        time.sleep(2 * (attempt + 1))
+        time.sleep(BACKUP_DELAY * attempt)
 
 
 def backup_stream(out):

@@ -28,21 +28,25 @@ python server.py
 
 | 分区 | 可操作内容 |
 | --- | --- |
-| 图片存储 | 填写或修改存储名称，切换本地或外部存储，按接入协议添加新存储，控制自动清理 |
+| 图片存储 | 填写或修改存储名称，切换本地或外部存储，按接入协议添加新存储、更新网页保存的凭据，控制自动清理 |
 | CDN 与图源 | 为每个存储添加、命名、切换和移除多条分发线路，管理允许展示的 HTTPS 图片源 |
 | 提醒时间 | 修改时区、全天提醒时间和提前提醒预设，预览当地时间 |
-| 站点与来源 | 修改站点名、公开地址、投递期限选项与提醒来源的显示名称 |
-| 使用规则 | 调整图片、版本、保留与备份、登录分享、笔记提醒、列表同步和 Agent 限额 |
+| 站点与来源 | 修改站点名、主人显示名、回复文件夹默认名、公开地址、投递期限选项与提醒来源名称 |
+| 使用规则 | 调整图片、版本、保留与备份、登录分享、笔记提醒、摘要预览、列表同步和 Agent 限额 |
 
-缩短保留期限或降低版本上限可能在下次清理或保存时移除较早的数据。先备份再调整。降低上传上限不会阻止读取已经保存的大图。登录期限变更作用于新登录和后续续期，已发出的分享码保留原到期时间。
+缩短保留期限或降低版本上限可能在下次清理或保存时移除较早的数据。先备份再调整。降低上传上限不会阻止读取已经保存的大图。调低文字长度后，旧内容可以保留或缩短，不能继续增加超限内容。修改回复文件夹默认名不重命名已有文件夹。登录期限变更作用于新登录和后续续期，已发出的分享码保留原到期时间。
 
-保存后新请求立即生效。修改存储或域名时，浏览器可能需要刷新以使用新的图片访问策略。切换存储不会迁移或删除旧图片。换桶时请添加新配置并保留原配置。新增存储、更改分发线路、公开地址或使用规则时需要再次输入当前登录密码。只在本机或 HTTPS 连接上填写凭据。
+保存后新请求立即生效。修改存储或域名时，浏览器可能需要刷新以使用新的图片访问策略。切换存储不会迁移或删除旧图片。换桶时请添加新配置并保留原配置。新增存储、更新访问凭据、更改分发线路、公开地址或使用规则时需要再次输入当前登录密码。只在本机或 HTTPS 连接上填写凭据。
 
 网页只记录改动的项目，优先于环境变量与部署文件。将设置改回部署默认值会解除对应覆盖。文件位于数据目录下的 `web-settings.json`，可能含你在网页新增的存储凭据，已有部署凭据不会回显或复制到此文件。请将它与登录和存储配置一起单独安全备份，`backup-stream` 不会导出这些文件。监听地址、文件位置、可信代理和 TLS 由部署端管理。
 
+### 自动版本与提醒
+
+单次修改达到绝对阈值时自动备份，或者在原文和修改量达到最少字数后，按修改比例判定。累计修改会对比最近一个版本。内容没有变化时不重复备份。重复间隔和提前时间上限在网页和接口共用，调低上限不会删除已保存的提醒。日期解析的回溯天数用于处理未写年份的日期。
+
 ## 站点配置
 
-可用进程环境变量，或将 `NOTEBOOK_CONFIG_FILE` 指向 UTF-8 文本文件。每行写一个 `名称=值`，不加外层引号，不展开变量，整行以 `#` 开头表示注释。进程环境变量优先。改动后重启服务。初始化、启动、备份使用相同的配置文件。
+可用进程环境变量，或将 `NOTEBOOK_CONFIG_FILE` 指向 UTF-8 文本文件。每行写一个 `名称=值`，不加外层引号，不展开变量，整行以 `#` 开头表示注释。进程环境变量优先。配置文件遇到拼写错误、重复项或无效开关会停止启动。改动后重启服务。初始化、启动、备份使用相同的配置文件。
 
 以下示例可在本机保存为 `notebook.env`。Windows PowerShell 用 `$env:NOTEBOOK_CONFIG_FILE = "$PWD\notebook.env"`，Linux 用 `export NOTEBOOK_CONFIG_FILE="$PWD/notebook.env"`。
 
@@ -55,7 +59,7 @@ NOTEBOOK_IMAGE_STORAGE=local
 
 | 配置项 | 作用和默认值 |
 | --- | --- |
-| `NOTEBOOK_HOST`、`NOTEBOOK_PORT` | 监听地址与端口，默认 `127.0.0.1`、`4327` |
+| `NOTEBOOK_HOST`、`NOTEBOOK_PORT` | 监听地址与端口，支持 IPv4 和 IPv6。IPv6 监听地址不加方括号，公开 URL 中的 IPv6 地址要加方括号。默认 `127.0.0.1`、`4327` |
 | `NOTEBOOK_PUBLIC_URL` | 用户和 Agent 实际访问的根地址，默认指向本机监听端口。用于生成邀请、图片链接和日历订阅地址。对外部署时填写自己的 HTTPS 域名 |
 | `NOTEBOOK_COOKIE_SECURE` | HTTPS 默认 `1`，本机 HTTP 默认 `0` |
 | `NOTEBOOK_DATA_DIR`、`NOTEBOOK_AUTH_FILE` | 数据目录和登录配置，默认见上表。服务部署推荐绝对路径 |
@@ -83,6 +87,8 @@ NOTEBOOK_IMAGE_STORAGE=local
 | 自定义名称 | 选择 `NOTEBOOK_STORAGE_FILE` 中同名的 S3、HTTP 或七牛配置 |
 
 每张图保存所属存储的稳定标识。切换默认存储只影响后续上传。**请保留旧配置和旧文件，换桶时使用新名称。** 切换存储不会自动搬运文件。旧版本的图片归入 `qiniu`，原有 `nbimg:` 标记无需改写。未指定存储方式且发现旧七牛配置时会继续使用七牛。
+
+通过网页添加的外部存储可展开“更新访问凭据”，原值不会显示。七牛和 S3 需要一对新密钥，S3 可另填临时会话令牌。HTTP 图床可分别设置上传与下载认证头的名称和内容。更新时留空的认证值会保留旧凭据，勾选清除选项才会取消认证。部署文件中的凭据仍由部署方更新。
 
 ### 七牛私有空间
 
@@ -140,9 +146,21 @@ bash deploy/install.sh
 systemctl status notebook
 ```
 
-默认安装到 `/opt/notebook`，数据在 `/var/lib/notebook`，登录配置在 `/etc/notebook/auth.json`。首次安装会提示创建账号。指定解释器可用 `PYTHON=/opt/venv/bin/python3 bash deploy/install.sh`。服务用户需能访问解释器和依赖。默认 systemd 仅允许写入数据目录，改到其他目录时请同步调整 `ReadWritePaths` 和目录权限。
+默认安装到 `/opt/notebook`，数据在 `/var/lib/notebook`，登录配置在 `/etc/notebook/auth.json`。首次安装会提示创建账号。指定解释器可用 `PYTHON=/opt/venv/bin/python3 bash deploy/install.sh`。服务用户需能访问解释器和依赖。脚本将数据和图片目录写入 systemd 的可写路径。服务账户需要能读取配置及登录文件，能写入数据与图片目录，不能写入代码目录。已安装的 `.packages` 在升级预检和新服务中共用。
 
-脚本会先检查配置及旧图片引用的存储名称，保留上个版本并验证新服务健康。启动失败时尝试恢复旧代码和服务单元。它不会更改 Nginx、证书或 DNS。可参考 [Nginx 模板](deploy/nginx.conf.example)，替换域名、证书路径及上游端口，运行 `nginx -t` 通过后再加载。反向代理应允许至少 21 MiB 请求体，禁止共享缓存私有内容。
+以下安装参数通过运行脚本的进程环境传入，升级时沿用同一组参数。安装路径请使用独立的绝对路径，不含空格。
+
+| 安装参数 | 作用 |
+| --- | --- |
+| `NOTEBOOK_INSTALL_ROOT` | 代码目录 |
+| `NOTEBOOK_CONFIG_FILE` | 站点配置文件 |
+| `NOTEBOOK_SERVICE_NAME` | systemd 服务名，不含 .service |
+| `NOTEBOOK_SERVICE_USER` | 运行服务的独立非 root 账号 |
+| `NOTEBOOK_SERVICE_MEMORY` | 内存上限，例如 `384M`，未指定时沿用已安装服务的值 |
+| `NOTEBOOK_INSTALL_TIMEOUT_SECONDS` | 启动后等待健康检查的时间 |
+| `PYTHON` | Python 解释器路径或命令 |
+
+脚本会先检查配置及旧图片引用的存储名称，保留上个版本并验证新服务健康。启动失败时尝试恢复旧代码和服务单元。它不会更改 Nginx、证书或 DNS。可参考 [Nginx 模板](deploy/nginx.conf.example)，替换域名、证书路径及上游端口，运行 `nginx -t` 通过后再加载。仅上传路径 `/api/images/content/` 需要放行使用规则允许的最大图片（模板为 64 MiB），实际限制由应用执行。修改通用请求上限时同步检查反向代理和边缘服务的限制。禁止共享缓存私有内容。
 
 配置文件仅允许服务用户和必要的系统账户读取。建议目录权限 700，私有文件权限 600。不要提交真实凭据、数据目录、备份或私人站点配置。发布可用 `git archive` 从已提交版本生成代码包，避免打包整个工作目录。
 
@@ -193,7 +211,7 @@ python tests/test_api.py
 python -m unittest discover -s tests -v
 ```
 
-完整验证建议安装 `tzdata`、`boto3` 和 `icalendar`。测试使用临时目录和回环地址，S3 用例在缺少 SDK 时跳过。浏览器验证需额外安装 Python Playwright、Chromium 和 OpenSSL 命令行（测试两条本地 HTTPS 线路），运行 `python tests/browser_smoke.py` 和 `python tests/browser_settings.py`。
+完整验证建议安装 `tzdata`、`boto3` 和 `icalendar`。测试使用临时目录和回环地址，S3 用例在缺少 SDK 时跳过。浏览器验证需额外安装 Python Playwright、Chromium 和 OpenSSL 命令行（测试两条本地 HTTPS 线路），运行 `python tests/browser_smoke.py`、`python tests/browser_settings.py` 和 `python tests/browser_effects.py`。最后一项会逐个修改数值规则、重启临时服务并按浏览器时间验证请求。
 
 Windows PowerShell 7 可运行 `pwsh -File deploy/dev-server.ps1`，默认使用独立的 `.dev-data`，只监听本机，禁用自动清图。可传 `-Port`、`-DataDir`、`-ConfigFile` 或使用 `-Check` 预检。默认入口会读取自己创建的 `deploy/private/dev.env` 和可选的私有存储提供脚本 `dev-storage.ps1`，仅使用受信任的本地脚本。`-Clean` 跳过私人配置，建议同时指定新的测试数据目录。
 

@@ -1,8 +1,6 @@
 """Behavior checks for site-level limits, defaults and read compatibility."""
 import io
 import json
-import os
-import sqlite3
 import subprocess
 import sys
 import tarfile

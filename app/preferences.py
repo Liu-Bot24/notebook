@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from . import config, delivery, policy
 from .external import HttpStorage, S3Storage
 from .qiniu import Qiniu
-from .settings import origin
+from .settings import origin, valid_source
 from .storage import Storage
 from .util import ApiError
 
@@ -84,7 +84,7 @@ def validate(fields):
             require(type(v) is bool, "自动清理必须是开关")
         elif key == "source_labels":
             require(isinstance(v, dict) and len(v) <= 50, "最多设置 50 个来源")
-            require(all(k and k.isprintable() and k == k.strip() and len(k) <= policy.RULES["source_name_chars"][2]
+            require(all(valid_source(k) and len(k) <= policy.RULES["source_name_chars"][2]
                         and isinstance(s, str) and 1 <= len(s.strip()) <= 50 and s.isprintable()
                         for k, s in v.items()), "请填写有效的来源标识和显示名称（名称为 1 到 50 个字符）")
             v = tuple((k, s.strip()) for k, s in v.items())

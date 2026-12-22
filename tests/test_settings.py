@@ -36,7 +36,8 @@ class Preferences(unittest.TestCase):
             self.assertEqual(me.call("PUT", "/api/settings", {}, {"X-Notebook": ""})[0], 403)
             for fields in ({"storage": "unknown"}, {"timezone": "Invalid/Time"}, {"allday_time": "25:00"},
                            {"image_sources": ["http://insecure.example.org"]}, {"image_gc": "no"},
-                           {"source_labels": {"Bad key": "a"}}, {"auth_file": "/tmp/test"},
+                           {"source_labels": {"Bad  key": "a"}}, {"source_labels":{" ":"a"}},
+                           {"source_labels":{"invalid\nkey":"a"}}, {"auth_file": "/tmp/test"},
                            {"public_url": "https://host/path"}, {"public_url": "https://me@host"},
                            {"domains": {"local": "https://images.example.org"}}):
                 self.assertEqual(update(me, current, fields, PASS)[0], 400, fields)

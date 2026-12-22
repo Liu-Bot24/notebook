@@ -16,7 +16,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 
 from .settings import client_ip
-from .config import site, snapshot
+from .config import AGENT_ACTIVITY, GZIP_MIN, site, snapshot
 from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, STATIC_DIR
 from .util import ApiError, log, now, sha256_hex
 from .agents import create_agent
@@ -27,7 +27,6 @@ from .guide import agent_guide
 # ---------------------------------------------------------------- HTTP
 
 ROUTES = []
-GZIP_MIN = 1024  # compress JSON and the guide from this size on (the CDN only compresses static files)
 
 
 def route(method, pattern, auth="human", raw=False):
@@ -247,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("UPDATE connections SET agent_id=? WHERE id=?", (a["id"], conn["id"]))
             elif a["deleted_at"]:
                 raise ApiError(401, "令牌无效或连接已被断开")
-            if not conn["last_used_at"] or t - conn["last_used_at"] > 60:
+            if not conn["last_used_at"] or t - conn["last_used_at"] > AGENT_ACTIVITY:
                 db.execute("UPDATE connections SET last_used_at=? WHERE id=?", (t, conn["id"]))
         return {"id": conn["id"], "name": a["name"], "editor": "agent:" + conn["id"],
                 "agent_id": a["id"], "handle": a["handle"]}

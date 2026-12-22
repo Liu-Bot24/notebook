@@ -5,6 +5,7 @@ import re
 import uuid
 
 from .config import site, EXT_KEY_RE, HUMAN, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP
+from .settings import normalize_source
 from .util import ApiError, new_id, now
 from .db import meta_get
 from .dates import (
@@ -47,7 +48,7 @@ def opt_str(v, field, limit, oneline=False):
         return None
     if not isinstance(v, str):
         raise ApiError(400, "%s 必须是字符串" % field)
-    v = re.sub(r"\s+", " ", v).strip() if oneline else v.replace("\r\n", "\n").strip()
+    v = normalize_source(v) if oneline else v.replace("\r\n", "\n").strip()
     if len(v) > limit:
         raise ApiError(400, "%s 过长（最多 %d 字）" % (field, limit))
     return v or None

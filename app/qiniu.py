@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import site, QINIU_FILE, QINIU_REGION, QINIU_UPLOAD
+from .config import OBJECT_TIMEOUT, DELETE_TIMEOUT, site, QINIU_FILE, QINIU_REGION, QINIU_UPLOAD
 from .external import base_url, read_limited
 from .util import b64u, load_json_file, now
 
@@ -81,7 +81,7 @@ class Qiniu:
 
     def read(self, key, locator):
         try:
-            with urllib.request.urlopen(self.download_url(key, expires=600), timeout=60) as resp:
+            with urllib.request.urlopen(self.download_url(key), timeout=OBJECT_TIMEOUT) as resp:
                 return read_limited(resp)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
@@ -97,7 +97,7 @@ class Qiniu:
         req = urllib.request.Request("https://" + self.rs_host + path, data=b"", method="POST",
                                      headers={"Authorization": auth, "Content-Type": ctype, "X-Qiniu-Date": date})
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=DELETE_TIMEOUT) as resp:
                 return resp.status == 200
         except urllib.error.HTTPError as e:
             return e.code == 612  # 已不存在

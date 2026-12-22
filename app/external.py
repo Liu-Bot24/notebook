@@ -7,7 +7,7 @@ import urllib.request
 from urllib.parse import quote
 
 from .policy import IMAGE_READ_BYTES
-from .config import site
+from .config import OBJECT_TIMEOUT, DELETE_TIMEOUT, site
 from .settings import origin
 
 
@@ -66,7 +66,7 @@ class HttpStorage:
             url += "/" + object_path(key)
             headers.update({"Content-Type": mime, "If-None-Match": "*"})
         req = urllib.request.Request(url, data, headers, method=self.method)
-        with self.opener.open(req, timeout=60) as response:
+        with self.opener.open(req, timeout=OBJECT_TIMEOUT) as response:
             if self.method == "PUT":
                 return ""
             result = json.loads(response.read(65536))
@@ -86,7 +86,7 @@ class HttpStorage:
     def read(self, key, locator):
         req = urllib.request.Request(self._url(key, locator), headers=self.read_headers)
         try:
-            with self.opener.open(req, timeout=60) as response:
+            with self.opener.open(req, timeout=OBJECT_TIMEOUT) as response:
                 return read_limited(response)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
@@ -99,7 +99,7 @@ class HttpStorage:
         req = urllib.request.Request(self.delete_base + "/" + object_path(locator or key),
                                      headers=self.headers, method="DELETE")
         try:
-            with self.opener.open(req, timeout=30):
+            with self.opener.open(req, timeout=DELETE_TIMEOUT):
                 return True
         except urllib.error.HTTPError as exc:
             return exc.code == 404
@@ -121,7 +121,7 @@ class S3Storage:
         self.client = boto3.client("s3", endpoint_url=endpoint, region_name=cfg["region"],
                                    aws_access_key_id=cfg["access_key"], aws_secret_access_key=cfg["secret_key"],
                                    aws_session_token=cfg.get("session_token") or None,
-                                   config=Config(signature_version="s3v4", connect_timeout=10,
+                                   config=Config(signature_version="s3v4", connect_timeout=OBJECT_TIMEOUT, read_timeout=OBJECT_TIMEOUT,
                                                  s3={"addressing_style": cfg.get("addressing_style", "auto")}))
 
     def _args(self, key):

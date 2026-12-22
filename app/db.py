@@ -4,7 +4,7 @@ import contextlib
 import sqlite3
 import threading
 
-from .config import LEGACY_STORAGE, PAD_ID
+from .config import DB_TIMEOUT, LEGACY_STORAGE, PAD_ID
 from .util import now
 from .agents import create_agent
 
@@ -91,7 +91,7 @@ MAIL_COLUMNS = {
 class Store:
     def __init__(self, path):
         self.path = path
-        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=30)
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=DB_TIMEOUT)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         with self.lock:

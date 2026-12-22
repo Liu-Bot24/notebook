@@ -1,4 +1,4 @@
-"""Hourly maintenance: expiry, trash purge, daily backup, image GC."""
+"""Scheduled maintenance: expiry, trash purge, daily backup, image GC."""
 
 import glob
 import os
@@ -6,9 +6,8 @@ import time
 import traceback
 
 from .config import site, snapshot
-from .config import DATA_DIR, MAINTENANCE_SECONDS
+from .config import DATA_DIR, MAINTENANCE_SECONDS, SHARE_GRACE
 from .util import site_time, log, now
-from . import state
 from .docs import image_keys_in, purge_docs
 from .todos import todo_purge
 
@@ -20,7 +19,7 @@ def maintenance_once(store):
     t = now()
     with store.tx() as db:
         db.execute("DELETE FROM sessions WHERE expires_at < ?", (t,))
-        db.execute("DELETE FROM shares WHERE used_at IS NULL AND expires_at < ?", (t - 86400,))
+        db.execute("DELETE FROM shares WHERE used_at IS NULL AND expires_at < ?", (t - SHARE_GRACE,))
         old = [r["id"] for r in db.execute("SELECT id FROM docs WHERE kind IN ('note', 'agent') AND deleted_at IS NOT NULL "
                                            "AND deleted_at < ?", (t - site().rules.trash_days * 86400,))]
         purge_docs(db, old)

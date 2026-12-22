@@ -28,7 +28,7 @@ class Settings(unittest.TestCase):
                 load_settings()
                 self.assertEqual(os.environ["NOTEBOOK_PORT"], "8123")
                 self.assertEqual(labels(os.environ["NOTEBOOK_SOURCE_LABELS"])["voice"], "语音")
-                for text in ("PATH=other", "NOTEBOOK_PORT=1\nNOTEBOOK_PORT=2"):
+                for text in ("PATH=other", "NOTEBOOK_PORRT=123", "NOTEBOOK_PORT=1\nNOTEBOOK_PORT=2"):
                     path.write_text(text)
                     with self.assertRaises(ValueError):
                         load_settings()

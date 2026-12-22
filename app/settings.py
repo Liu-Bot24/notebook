@@ -6,6 +6,20 @@ import re
 from urllib.parse import urlsplit
 
 
+# The site profile is not a shell environment. Reject typos instead of quietly
+# running on the default bucket, port, proxy policy or data directory.
+PROFILE_KEYS = frozenset("NOTEBOOK_" + name for name in """
+AGENT_ACTIVITY_SECONDS ALLDAY_TIME AUTH_FILE BACKUP_ATTEMPTS BACKUP_RETRY_SECONDS CDN_ROUTES
+CLIENT_IP_HEADER CONNECT_PER_IP CONNECT_TOTAL CONNECT_WINDOW_SECONDS COOKIE_SECURE DATA_DIR
+DAY_ALERTS DB_TIMEOUT_SECONDS DELETE_TIMEOUT_SECONDS DELIVERY_DAYS GZIP_MIN_BYTES HOST
+IMAGE_BASE_URL IMAGE_DIR IMAGE_GC IMAGE_SOURCES IMAGE_STORAGE LEGACY_IMAGE_STORAGE LOGIN_PER_IP
+LOGIN_TOTAL LOGIN_WINDOW_SECONDS MAIL_FOLDER MAINTENANCE_SECONDS OBJECT_TIMEOUT_SECONDS OWNER_NAME
+PORT PUBLIC_URL QINIU_FILE QINIU_JSON QINIU_REGION QINIU_UPLOAD_HOSTS QINIU_UPLOAD_URL REQUEST_MIB
+RULES S3_REGION SESSION_RENEW_SECONDS SHARE_GRACE_SECONDS SOURCE_LABELS STORAGE_FILE
+STORAGE_LABELS TIMED_ALERTS TIMEZONE TITLE TRUSTED_PROXIES UPLOAD_TIMEOUT_SECONDS
+""".split())
+
+
 def flag(key, default):
     value = os.getenv(key, str(int(bool(default)))).strip().lower()
     if value in ("1", "true", "yes", "on"):
@@ -33,7 +47,7 @@ def load_settings():
             if not line or line.startswith("#"):
                 continue
             key, sep, value = line.partition("=")
-            if not sep or not re.fullmatch(r"NOTEBOOK_[A-Z0-9_]+", key) or key in seen or key == "NOTEBOOK_CONFIG_FILE":
+            if not sep or not re.fullmatch(r"NOTEBOOK_[A-Z0-9_]+", key) or key in seen or key not in PROFILE_KEYS:
                 raise ValueError("配置文件第 %d 行无效或重复" % n)
             seen.add(key)
             os.environ.setdefault(key, value.strip())
@@ -59,8 +73,16 @@ def client_ip(peer, headers, networks, header):
     return peer
 
 
+def normalize_source(value):
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def valid_source(value):
+    return bool(value and value.isprintable() and normalize_source(value) == value)
+
+
 def labels(value):
     mapping = json.loads(value)
-    if not isinstance(mapping, dict) or not all(isinstance(v, str) for v in mapping.values()):
+    if not isinstance(mapping, dict) or not all(valid_source(k) and isinstance(v, str) and v.strip() for k, v in mapping.items()):
         raise ValueError("NOTEBOOK_SOURCE_LABELS 必须是字符串映射")
     return {"agent": "Agent", **mapping}
