@@ -55,7 +55,7 @@ def r_logout(req, body):
 
 # Keep the frequently polled session summary small. The settings dialog loads
 # the complete schema on demand, including server-only retention policies.
-EDITOR_RULES = ("toast_ms", "error_ms", "timed_default", "day_default",
+EDITOR_RULES = ("cache_entries", "toast_ms", "error_ms", "timed_default", "day_default",
                 "handle_chars", "channel_chars", "agent_chars", "badge_seconds", "folder_chars", "image_mib", "max_alert",
                 "message_chars", "notes_chars", "policy_chars", "poll_seconds", "save_ms",
                 "share_minutes", "title_chars", "todo_chars", "trash_days", "tree_seconds",

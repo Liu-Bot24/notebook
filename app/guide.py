@@ -148,7 +148,7 @@ POST %(u)s/api/agent/connect
 | POST | /api/agent/todos/<id>/restore | 从最近删除中恢复 |
 | POST | /api/agent/todos/batch | 批量：`{"ops": [{"op": "create"|"update"|"delete"|"restore", "id"?, "version"?, "ref"?, ...字段}]}`，最多 %(batch_items)d 个；逐条执行、逐条返回结果，一条失败不影响其他条 |
 | POST | /api/agent/todos/archive-done | 把全部已完成的归档 |
-| POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，其他不动 |
+| POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，最多 %(selection_items)d 条，其他不动 |
 | GET | /api/agent/todos/changes?since=<cursor> | 变更流（见 3.4） |
 | GET | /api/agent/todos/due?from=&to=&field=remind | 时间窗口内到点的事项（见 3.5） |
 | GET | /api/agent/todos/lookup?system=calendar&external_id=... | 按外部 id 查找 |

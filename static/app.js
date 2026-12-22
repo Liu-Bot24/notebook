@@ -71,8 +71,9 @@
     const tag = method === 'GET' && data && typeof data === 'object' ? res.headers.get('ETag') : null;
     etags.delete(path);
     if (tag) {
-      etags.set(path, { tag, text });
-      if (etags.size > 40) etags.delete(etags.keys().next().value);
+      const limit = path === '/api/me' ? data.rules.cache_entries : App.rules.cache_entries;
+      if (limit) etags.set(path, { tag, text });
+      while (etags.size > limit) etags.delete(etags.keys().next().value);
     }
     return data;
   }

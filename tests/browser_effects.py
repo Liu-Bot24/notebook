@@ -29,6 +29,7 @@ def configure(page, user):
         error_ms=2600,
         timed_default=17,
         day_default=2,
+        cache_entries=0,
     )
     assert set(expected) == set(current) and all(expected[k] != v for k, v in current.items())
     page.goto(user.base)
@@ -64,7 +65,7 @@ def observe(context, user):
       const original = window.fetch;
       window.seen = [];
       window.fetch = (...args) => {
-        seen.push([String(args[0]), args[1]?.method || 'GET', Date.now()]);
+        seen.push([String(args[0]), args[1]?.method || 'GET', Date.now(), !!args[1]?.headers?.['If-None-Match']]);
         return original(...args);
       };
     }""")
@@ -111,6 +112,7 @@ def observe(context, user):
     fires_after(6070, "/api/tree")
     search.fill("note")
     fires_after(450, "/api/search")
+    assert page.evaluate("() => seen.every(row => !row[3])")
     print("PASS observed actual autosave, pending upload, failure retry, search and three refresh timers")
     page.locator(".tabs button").filter(has_text="提醒").click()
     page.locator(".todo-opt-btn").click()
@@ -165,13 +167,18 @@ def observe(context, user):
     dialog.get_by_role("button", name="使用规则").click()
     dialog.locator("summary").filter(has_text="笔记与提醒").click()
     dialog.get_by_label("最大重复间隔（周期）", exact=True).fill("1")
+    dialog.locator("summary").filter(has_text="列表与同步").click()
+    dialog.get_by_label("网页请求缓存，0 关闭（条）", exact=True).fill("6")
     dialog.get_by_label("当前登录密码").fill(PASS)
     with page.expect_navigation():
         dialog.get_by_role("button", name="保存设置").click()
     page.locator(".todo-opt-btn").click()
     expect(page.locator(".sched select[aria-label=重复] option").filter(has_text="每两周")).to_have_count(0)
     assert user.call("GET", "/api/todos")[1]["items"][0]["repeat"]["interval"] == 144
-    print("PASS both toast timers and repeat preset removed above limit")
+    expect(page.locator(".todo-text")).to_have_text("Cycle")
+    page.clock.run_for(3000)
+    assert page.evaluate("() => seen.some(row => row[0] === '/api/todos' && row[3])")
+    print("PASS both toast timers, conditional cache off/on and repeat preset removed above limit")
 
 
 def main():

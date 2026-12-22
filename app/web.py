@@ -16,7 +16,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 
 from .settings import client_ip
-from .config import AGENT_ACTIVITY, GZIP_MIN, site, snapshot
+from .config import AGENT_ACTIVITY, GZIP_MIN, SETTINGS_BYTES, STATIC_CACHE_SECONDS, site, snapshot
 from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, STATIC_DIR
 from .util import ApiError, log, now, sha256_hex
 from .agents import create_agent
@@ -113,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
                 not re.fullmatch(r"[0-9]{1,12}", lengths[0])):
             raise ApiError(400, "请求长度无效")
         length = int(lengths[0])
-        if length > MAX_BODY or (self.path.split("?", 1)[0] == "/api/settings" and length > 65536):
+        if length > MAX_BODY or (self.path.split("?", 1)[0] == "/api/settings" and length > SETTINGS_BYTES):
             raise ApiError(413, "请求体过大")
         raw = self.rfile.read(length)
         self.body_pending = False
@@ -271,7 +271,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps(manifest, ensure_ascii=False).encode()
                 cache = "no-store"
             else:
-                cache = "public, max-age=31536000, immutable" if self.query.get("v") else "no-cache"
+                cache = "no-cache"
+                if self.query.get("v") and STATIC_CACHE_SECONDS:
+                    cache = "public, max-age=%d, immutable" % STATIC_CACHE_SECONDS
             self.send_bytes(200, body, ctype, [("Cache-Control", cache)])
             return
         if path == "/healthz":

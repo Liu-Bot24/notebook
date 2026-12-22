@@ -115,8 +115,12 @@ def is_drift(base, new):
     return c >= r.drift_chars or (c >= r.drift_min and c * 100 >= r.drift_percent * max(len(base), 1))
 
 
-def id_list(body, key="ids", limit=1000):
+def id_list(body, key="ids", limit=None):
     ids = body.get(key)
-    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids) or len(ids) > limit:
+    if limit is None:
+        limit = site().rules.selection_items
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
         raise ApiError(400, "%s 必须是字符串数组" % key)
+    if len(ids) > limit:
+        raise ApiError(400, "%s 一次最多选择 %d 条" % (key, limit))
     return ids

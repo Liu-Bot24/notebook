@@ -249,6 +249,48 @@ class Effects(unittest.TestCase):
         self.assertNotEqual(old["repeat_label"], "工作日")
         self.assertEqual(old["rrule"], weekly["rrule"])
 
+    def test_selection_is_independent_of_creation_and_sharing(self):
+        self.change(rules=dict(selection_items=2, batch_items=3, share_items=3))
+        notes = [self.call("POST", "notes", dict(title=str(i)))["id"] for i in range(3)]
+        todos = self.call("POST", "todos", dict(items=["one", "two", "three"]))["items"]
+        ids = [x["id"] for x in todos]
+        self.call("POST", "shares", {"doc_ids": notes})
+        for endpoint in ("notes/move", "notes/trash", "notes/reorder", "trash/restore", "trash/purge"):
+            self.assertIn("2", self.call("POST", endpoint, {"ids": notes}, 400)["error"])
+        self.assertFalse(self.call("GET", "trash")["notes"])
+        for endpoint in ("todos/reorder", "todos/deleted/purge"):
+            self.call("POST", endpoint, {"ids": ids}, 400)
+        self.call("POST", "todos/reorder", {"ids": ids[:2][::-1]})
+        self.call("POST", "notes/trash", {"ids": notes[:2]})
+        self.assertEqual(len(self.call("GET", "trash")["notes"]), 2)
+        self.call("POST", "trash/restore", {"ids": notes[:2]})
+        self.assertFalse(self.call("GET", "trash")["notes"])
+        self.change(rules=dict(selection_items=1001))
+        self.call("POST", "notes/move", {"ids": [notes[0]] * 1001})
+        self.call("POST", "notes/move", {"ids": [notes[0]] * 1002}, 400)
+
+    def test_snapshot_thresholds_change_independently(self):
+        # Keep the same edit and move just one threshold over its boundary.
+        for key, boundary in (("snapshot_chars", 10), ("snapshot_min", 10), ("snapshot_base", 20),
+                              ("snapshot_percent", 50), ("drift_chars", 10), ("drift_min", 10),
+                              ("drift_percent", 50)):
+            for delta in (0, 1):
+                values = dict(snapshot_chars=100, snapshot_min=100, snapshot_base=1, snapshot_percent=1,
+                              drift_chars=100, drift_min=100, drift_percent=1)
+                if key in ("snapshot_min", "snapshot_base", "snapshot_percent"):
+                    values["snapshot_min"] = 1
+                if key in ("drift_min", "drift_percent"):
+                    values["drift_min"] = 1
+                values[key] = boundary + delta
+                self.change(rules=values)
+                n = self.call("POST", "notes", dict(content="a" * 19))
+                path = "docs/" + n["id"]
+                if key.startswith("drift_"):
+                    self.call("POST", path + "/snapshot", {})
+                    self.call("PUT", path, dict(content="b" + "a" * 18))
+                changed = self.call("PUT", path, dict(content="b" * 10 + "a" * 9))
+                self.assertEqual(changed["snapshot_id"] is not None, delta == 0, (key, delta))
+
     def test_agent_rules(self):
         self.change(
             rules=dict(

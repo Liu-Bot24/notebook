@@ -74,6 +74,43 @@ class Environment(unittest.TestCase):
         self.assertEqual(status, 200)
         return h["Set-Cookie"]
 
+    def test_profile_size_and_static_cache(self):
+        changes = {"source_labels": {str(i): "x" * 40 for i in range(32)}}
+        for size, age, status in [(1, 97, 413), (2, 0, 200)]:
+            self.values.update(SETTINGS_KIB=size, STATIC_CACHE_SECONDS=age)
+            with running(self.root, self.values) as (me, _):
+                self.enter(me)
+                current = me.call("GET", "/api/settings")[1]
+                self.assertEqual(update(me, current, changes, PASS)[0], status)
+                self.assertEqual(me.call("GET", "/static/app.js")[2]["Cache-Control"], "no-cache")
+                cache = me.call("GET", "/static/app.js?v=fixture")[2]["Cache-Control"]
+                self.assertEqual(cache, "public, max-age=97, immutable" if age else "no-cache")
+                self.assertEqual(me.call("GET", "/static/manifest.webmanifest?v=x")[2]["Cache-Control"], "no-store")
+                self.assertEqual(me.call("POST", "/api/notes", {"content": "x" * 4096})[0], 200)
+
+    def test_image_host_reply_limit(self):
+        def upload(req):
+            req.rfile.read(int(req.headers["Content-Length"]))
+            payload = json.dumps({"data": {"url": req.server.result}}).encode()
+            req.answer(payload.ljust(req.server.size))
+
+        with bucket() as srv, patch.object(Bucket, "do_POST", upload):
+            path = self.root / "hosts.json"
+            cfg = dict(type="http", method="POST", upload_url=srv.base,
+                       download_base=srv.base + "/media", public=True)
+            path.write_text(json.dumps({"photo": cfg}))
+            self.values.update(STORAGE_FILE=path, IMAGE_STORAGE="photo", PUBLIC_URL="http://127.0.0.1:%d" % self.values["PORT"])
+            for kib in (1, 80):
+                self.values["IMAGE_REPLY_KIB"] = kib
+                with running(self.root, self.values) as (me, _):
+                    self.enter(me)
+                    for extra, response in ((0, 200), (1, 502)):
+                        srv.size = kib * 1024 + extra
+                        image = ticket(me)
+                        self.assertEqual(put(image), response)
+                        if response == 200:
+                            self.assertEqual(me.call("GET", "/img/" + image["key"])[2]["Location"], srv.result)
+
     def test_operations_timing(self):
         self.values.update(
             GZIP_MIN_BYTES=1,

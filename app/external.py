@@ -7,7 +7,7 @@ import urllib.request
 from urllib.parse import quote
 
 from .policy import IMAGE_READ_BYTES
-from .config import OBJECT_TIMEOUT, DELETE_TIMEOUT, site
+from .config import OBJECT_TIMEOUT, DELETE_TIMEOUT, IMAGE_REPLY_BYTES, site
 from .settings import origin
 
 
@@ -69,7 +69,10 @@ class HttpStorage:
         with self.opener.open(req, timeout=OBJECT_TIMEOUT) as response:
             if self.method == "PUT":
                 return ""
-            result = json.loads(response.read(65536))
+            raw = response.read(IMAGE_REPLY_BYTES + 1)
+            if len(raw) > IMAGE_REPLY_BYTES:
+                raise ValueError("图床返回的信息超过大小限制")
+            result = json.loads(raw)
             for name in self.result.split("."):
                 result = result[name]
             prefix = self.download + "/"
