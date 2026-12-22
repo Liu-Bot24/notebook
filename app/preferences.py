@@ -222,6 +222,16 @@ def update(version, changes):
             raise
         except Exception:
             raise ApiError(400, "存储配置无效，请检查配置名称、区域、路径与服务地址") from None
+        # Returning a control to its deployment value releases that override.
+        for key in list(fields):
+            default = _base.active if key == "storage" else getattr(config.DEFAULT_SITE, key)
+            actual = candidate.storage.active if key == "storage" else getattr(candidate, key)
+            if actual == default:
+                fields.pop(key)
+        for name in list(data.get("domains", {})):
+            provider = _base.profiles.get(name)
+            if provider and data["domains"][name] == (getattr(provider, "download_base", None) or getattr(provider, "cdn", "") or ""):
+                del data["domains"][name]
         try:
             persist(data)
         except (OSError, subprocess.SubprocessError):

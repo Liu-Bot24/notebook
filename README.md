@@ -22,6 +22,21 @@ python server.py
 | `data/auth.json` | 用户名和密码哈希 |
 | `data/backups/` | 每日数据库快照，默认保留 7 份，不含图片文件 |
 
+## 网页设置
+
+登录后打开右上角 **⋯ → 系统设置**。仅记事本主人能打开和保存设置，Agent 的访问令牌没有此权限。
+
+| 分区 | 可操作内容 |
+| --- | --- |
+| 图片存储 | 查看在用的存储桶、区域和下载方式，切换本地、外部存储或关闭上传，添加新配置，开关自动清理 |
+| CDN 与图源 | 修改七牛私有域名、S3 公开 CDN、本地图片的反代地址和允许展示的 HTTPS 图片源 |
+| 提醒时间 | 修改时区和全天提醒时间，预览当地时间 |
+| 站点与来源 | 修改用于邀请和日历订阅的公开地址，管理提醒来源的显示名称 |
+
+保存后新请求立即生效。修改存储或域名时，浏览器可能需要刷新以使用新的图片访问策略。切换存储不会迁移或删除旧图片。换桶时请添加新配置并保留原配置。新增存储和修改下载域名、公开地址时需要再次输入当前登录密码。只在本机或 HTTPS 连接上填写凭据。
+
+网页只记录改动的项目，优先于环境变量与部署文件。将设置改回部署默认值会解除对应覆盖。文件位于数据目录下的 `web-settings.json`，可能含你在网页新增的存储凭据，已有部署凭据不会回显或复制到此文件。请将它与登录和存储配置一起单独安全备份，`backup-stream` 不会导出这些文件。监听地址、文件位置、可信代理和 TLS 由部署端管理。
+
 ## 站点配置
 
 可用进程环境变量，或将 `NOTEBOOK_CONFIG_FILE` 指向 UTF-8 文本文件。每行写一个 `名称=值`，不加外层引号，不展开变量，整行以 `#` 开头表示注释。进程环境变量优先。改动后重启服务。初始化、启动、备份使用相同的配置文件。
@@ -77,7 +92,7 @@ NOTEBOOK_STORAGE_FILE=/etc/notebook/storage.json
 NOTEBOOK_IMAGE_STORAGE=photos
 ```
 
-- **S3** 先为运行服务的 Python 安装 `python -m pip install "boto3>=1.36,<2"`。填写桶、区域和读写凭据。兼容服务可指定 `endpoint` 和 `addressing_style`。省略 `endpoint` 使用 AWS 默认端点。可用 `prefix` 隔离对象。默认私有签名下载，只有明确允许公开访问时才设置 `public_base`，其后会拼接前缀和对象键。
+- **S3** 可在代码根目录执行 `python -m pip install --target .packages "boto3>=1.36,<2"` 并重启。服务和备份命令都会使用该目录。请仅允许管理员写入此目录，也可使用安装了 boto3 的独立虚拟环境。填写桶、区域和读写凭据。兼容服务可指定 `endpoint` 和 `addressing_style`。省略 `endpoint` 使用 AWS 默认端点。可用 `prefix` 隔离对象。默认私有签名下载，只有明确允许公开访问时才设置 `public_base`，其后会拼接前缀和对象键。
 - **HTTP PUT** 适用于按路径读写的对象服务。上传地址为 `upload_url/<key>`，下载为 `download_base/<key>`。服务需接受带 `If-None-Match: *` 的 PUT。
 - **HTTP POST** 适用于 multipart 图床。用 `file_field` 指定文件字段，`url_field` 指定返回 JSON 的字段路径。例如 `data.url` 对应 `{"data":{"url":"https://images.example.org/uploads/a.png"}}`。返回地址必须位于 `download_base/` 下，后缀为稳定的相对路径，只含英文字母、数字、点、下划线、短横线与路径分隔符。
 - **HTTP 权限** 通过 `headers` 设置上传和删除请求头，`read_headers` 独立设置下载请求头。服务端不跟随图床重定向。默认经记事本读取，`public: true` 会把原地址交给客户端。可选 `delete_base` 用于按相对路径发送 DELETE，省略时清理只移除本站的记录，远端文件由图床管理。
@@ -158,7 +173,7 @@ python tests/test_api.py
 python -m unittest discover -s tests -v
 ```
 
-完整验证建议安装 `tzdata`、`boto3` 和 `icalendar`。测试使用临时目录和回环地址，S3 用例在缺少 SDK 时跳过。浏览器验证需额外安装 Python Playwright 和 Chromium，运行 `python tests/browser_smoke.py`。
+完整验证建议安装 `tzdata`、`boto3` 和 `icalendar`。测试使用临时目录和回环地址，S3 用例在缺少 SDK 时跳过。浏览器验证需额外安装 Python Playwright 和 Chromium，运行 `python tests/browser_smoke.py` 和 `python tests/browser_settings.py`。
 
 Windows PowerShell 7 可运行 `pwsh -File deploy/dev-server.ps1`，默认使用独立的 `.dev-data`，只监听本机，禁用自动清图。可传 `-Port`、`-DataDir`、`-ConfigFile` 或使用 `-Check` 预检。默认入口会读取自己创建的 `deploy/private/dev.env` 和可选的私有存储提供脚本 `dev-storage.ps1`，仅使用受信任的本地脚本。`-Clean` 跳过私人配置，建议同时指定新的测试数据目录。
 

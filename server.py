@@ -8,7 +8,12 @@ import os
 import sys
 
 # `python -I` (used by systemd) does not put the script's folder on sys.path.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+root = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, root)
+# Optional dependencies installed alongside the code by the administrator.
+packages = os.path.join(root, ".packages")
+if os.path.isdir(packages):
+    sys.path.insert(1, packages)
 
 from app.main import main  # noqa: E402
 

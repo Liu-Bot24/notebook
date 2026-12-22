@@ -71,6 +71,16 @@ class Preferences(unittest.TestCase):
             self.assertEqual(me.call("GET", "/api/todos")[1]["items"][0]["remind_at"], "2027-06-01T07:25:00+00:00")
             self.assertEqual(update(me, current, {"timezone":None})[1]["values"]["timezone"], "Asia/Shanghai")
 
+    def test_return_to_deployment_defaults(self):
+        with server(self.root, NOTEBOOK_SOURCE_LABELS='{"voice":"Voice"}') as (me, _):
+            initial = me.call("GET", "/api/settings")[1]
+            labels = initial["values"]["source_labels"]
+            changed = update(me, initial, {"source_labels":dict(labels, demo="Temporary")})[1]
+            self.assertIn("demo", changed["values"]["source_labels"])
+            restored = update(me, changed, {"source_labels":labels})[1]
+            self.assertEqual(initial["values"], restored["values"])
+            self.assertEqual(json.loads((self.root / "web-settings.json").read_text())["fields"], {})
+
     def test_profiles_preserve_credentials_and_history(self):
         q = {"bucket":"private-fixture","access_key":"test-access-only","secret_key":"test-secret-only"}
         cfg = self.root / "qiniu.json"
