@@ -2,8 +2,8 @@
 .site-settings {
   width: min(774px, calc(100vw - 32px));
   max-width: none;
-  height: min(582px, calc(100vh - 40px));
-  height: min(582px, calc(100dvh - 40px));
+  height: min(674px, calc(100vh - 40px));
+  height: min(674px, calc(100dvh - 40px));
   max-height: none;
   padding: 0;
   background: var(--panel);
@@ -89,4 +89,14 @@
   .pref-verify small { font-size: 12px; flex: 1; }
   .site-settings .pref-verify input[type=password] { width: 52%; }
   .site-settings :is(input:not([type=checkbox]), textarea, select) { font-size: 16px; padding-inline: 8px; }
+}
+
+.pref-origin { margin: 12px 0 18px; padding-block: 10px; border-block: 1px solid var(--line); }
+.pref-origin summary { cursor: pointer; font-size: 13px; color: var(--pref-subtle); }
+.pref-origin[open] summary { margin-bottom: 12px; }
+.pref-origin[hidden] + .pref-field { margin-top: 18px; }
+.pref-panel select { text-overflow: ellipsis; }
+.pref-panel > div > .pref-note + button { margin: 6px 0; }
+@media (max-width: 460px) {
+  .pref-group { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }

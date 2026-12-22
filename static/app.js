@@ -559,7 +559,7 @@
       etags.clear();
       // An open page retains its Content-Security-Policy. Reload only when needed
       // and never throw away a draft just because a setting changed.
-      const refresh = ['storage', 'new_profile', 'image_sources', 'image_base_url', 'domains'].some(k => k in patch);
+      const refresh = ['storage', 'new_profile', 'delivery', 'image_sources', 'image_base_url', 'domains'].some(k => k in patch);
       const draft = (App.ctl && (App.ctl.dirty || App.ctl.saving || App.ctl.rich.pending() || App.ctl.conflictDoc))
         || $('.todo-input')?.value || $('.todo-opts:not([hidden])') || $('.search')?.value;
       if (refresh && !draft) {

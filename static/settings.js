@@ -23,16 +23,33 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   const heading = text => h('h3', { text });
   const panel = (...children) => h('section', { class: 'pref-panel', hidden: true }, ...children);
   const line = (name, text) => h('div', { class: 'pref-detail' }, h('dt', { text: name }), h('dd', { text }));
-  const names = { local: '本地存储', disabled: '关闭上传' };
-  const label = p => p.display_name || names[p.name] || (p.name === 'qiniu' && p.bucket) || p.name;
   const profiles = settings.profiles;
-  const storage = choice([...profiles.map(p => [p.name, label(p)]), ['disabled', names.disabled]], v.storage);
+  const protocols = new Map(settings.protocols.map(p => [p.id, p]));
+  const aliases = new Map(profiles.map(p => [p.name, p.display_name]));
+  const label = p => aliases.get(p.name);
+  const items = profiles.map(p => [p.name, label(p)]);
+  const storage = choice([...items, ['disabled', '关闭上传']], v.storage);
+  const target = choice(items, v.storage === 'disabled' ? profiles[0].name : v.storage);
+  const displayName = entry('', '自定义名称，支持中文');
+  displayName.maxLength = 80;
+  const naming = field('存储名称', displayName);
+  const delivery = new Map(profiles.map(p => [p.name,
+    JSON.parse(JSON.stringify(settings.delivery[p.name] || { selected: null, routes: [] }))]));
+  function updateNames() {
+    aliases.set(storage.value, displayName.value);
+    for (const list of [storage, target]) {
+      for (const opt of list.options) {
+        if (aliases.has(opt.value)) opt.textContent = aliases.get(opt.value) || '未命名';
+      }
+    }
+  }
+  displayName.addEventListener('input', updateNames);
   const details = h('div');
   const gc = h('input', { type: 'checkbox', role: 'switch', checked: v.image_gc, 'aria-label': '自动清理图片' });
   const adding = h('div', { class: 'pref-adding', hidden: true });
-  const provider = choice([['', '请选择接入协议'], ['s3', 'S3 兼容存储'], ['http', 'HTTP 图床'], ['qiniu', '七牛 Kodo 直传']], '');
+  const provider = choice([['', '请选择接入协议'], ...settings.protocols.map(p => [p.id, p.title])], '');
   const extra = h('div');
-  const providerName = entry('', '例如 photos');
+  const providerName = entry('', '例如 工作室相册');
   const add = button('＋ 添加存储', () => {
     adding.hidden = false;
     add.hidden = true;
@@ -49,21 +66,27 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     buildProvider();
     sync();
   }, 'icon-btn');
-  const existing = h('div', {}, field('新图片保存到', storage), details);
+  const existing = h('div', {}, group(field('新图片保存到', storage), naming), details);
   function showProfile() {
     const p = profiles.find(row => row.name === storage.value);
     details.replaceChildren();
+    naming.hidden = !p;
+    displayName.value = p ? label(p) : '';
+    const cfg = p && delivery.get(p.name);
+    const route = cfg && cfg.routes[cfg.selected];
     if (!p) {
       details.append(note('关闭上传后，仍可查看旧图。自动清理也会暂停。'));
     } else if (p.type === 'local') {
       details.append(note('图片保存在记事本服务器上，使用登录会话或限时链接访问。'));
+      if (route) details.append(line('分发线路', route.label));
     } else {
       const list = h('dl', { class: 'pref-details' });
+      list.append(line('接入协议', protocols.get(p.type).title));
       if (p.bucket) list.append(line('存储桶', p.bucket), line('区域', p.region));
       if (p.prefix) list.append(line('前缀', p.prefix));
       if (p.upload_url) list.append(line('上传地址', p.upload_url));
       if (p.type === 'http') list.append(line('上传方式', p.method), line('下载来源', p.download_base));
-      list.append(line('下载方式', p.type === 'http' ? (p.public ? '公开链接' : '本站代理') :
+      list.append(line('下载方式', route ? route.label : p.type === 'http' ? (p.public ? '公开链接' : '本站代理') :
         p.domain ? (p.type === 'qiniu' ? '私有 CDN 签名' : '公开 CDN') : 'S3 限时签名'));
       if (p.type !== 'http') list.append(line('访问凭据', '已配置'));
       details.append(list);
@@ -81,6 +104,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     }
     const kind = provider.value;
     if (!kind) return;
+    const defaults = protocols.get(kind);
     if (kind === 's3' && !settings.s3_available) {
       extra.append(note('服务器需要安装 boto3 才能使用 S3。'));
       return;
@@ -101,9 +125,9 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
         input('read_authorization', '下载认证头（选填）', 'Authorization 的完整值', '', true));
     } else {
       const q = kind === 'qiniu';
-      extra.append(group(input('bucket', '存储桶', 'Bucket'), input('region', '区域', 'Region', q ? 'cn-east-1' : 'us-east-1')));
+      extra.append(group(input('bucket', '存储桶', 'Bucket'), input('region', '区域', 'Region', defaults.region)));
       if (q) {
-        extra.append(input('upload_url', '七牛上传地址', '', 'https://upload-z0.qiniup.com'),
+        extra.append(input('upload_url', '直传地址', '', defaults.upload_url),
           input('download_base', '私有下载域名（选填）', '留空使用 S3 限时签名'));
       } else {
         const style = choice([['auto', '自动'], ['path', '路径式'], ['virtual', '虚拟主机式']], 'auto');
@@ -116,27 +140,95 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     }
   }
   buildProvider();
-  adding.append(group(field('存储类型', provider), field('配置名', providerName)), extra,
+  adding.append(group(field('存储名称', providerName), field('接入协议', provider)), extra,
     note('保存后启用新配置，已有图片继续从原位置读取。'), cancelAdd);
   provider.addEventListener('change', buildProvider);
-  storage.addEventListener('change', showProfile);
+  storage.addEventListener('change', () => {
+    showProfile();
+    if (storage.value !== 'disabled') { target.value = storage.value; showDelivery(); }
+  });
   showProfile();
   const images = panel(h('div', { class: 'pref-title' }, heading('图片存储'), add), existing, adding,
     note('切换存储只影响新上传的图片，不会搬动已有文件。'),
     h('label', { class: 'pref-toggle' }, h('span', {}, '自动清理图片', note('清理上传超过两天、且笔记与历史版本都不再引用的图片。')), gc));
 
-  const cdn = panel(heading('CDN 与图源'));
   const domains = new Map();
-  for (const p of profiles.filter(p => ['s3', 'qiniu'].includes(p.type))) {
-    const input = entry(p.domain, 'https://images.example.org');
-    domains.set(p.name, { input, before: p.domain });
-    cdn.append(field(label(p) + (p.type === 'qiniu' ? '私有下载域名' : '公开 CDN 前缀'), input,
-      p.type === 'qiniu' ? '使用已绑定该桶的七牛私有域名。留空使用 S3 限时签名。' : '填写后将返回公开地址，留空使用私有签名。'));
+  for (const p of profiles.filter(p => 'domain' in p)) {
+    domains.set(p.name, { input: entry(p.domain, 'https://images.example.org'), before: p.domain });
   }
   const base = entry(v.image_base_url, '默认使用本站地址');
+  const routeChoice = h('select');
+  const routeEditor = h('div');
+  const original = h('details', { class: 'pref-origin' });
+  const addRoute = button('＋ 添加 CDN', () => {
+    const cfg = delivery.get(target.value);
+    cfg.routes.push({ label: '', mode: 'proxy', base: '' });
+    cfg.selected = cfg.routes.length - 1;
+    showDelivery();
+    routeEditor.querySelector('input').focus();
+    sync();
+  });
+  const cdn = panel(h('div', { class: 'pref-title' }, heading('CDN 与图源'), addRoute),
+    group(field('图片所属存储', target), field('当前分发线路', routeChoice)), routeEditor, original);
+  function showDelivery() {
+    const key = target.value;
+    const p = profiles.find(x => x.name === key);
+    const cfg = delivery.get(key);
+    routeChoice.replaceChildren(h('option', { value: '', text: '原存储下载方式' }),
+      ...cfg.routes.map((r, i) => h('option', { value: String(i), text: r.label || '新线路（待命名）' })));
+    routeChoice.value = cfg.selected == null ? '' : String(cfg.selected);
+    routeEditor.replaceChildren();
+    original.replaceChildren(h('summary', { text: '原存储下载设置' }));
+    original.hidden = !domains.has(key) && p.type !== 'local' && !(p.type === 'http' && !p.public);
+    if (domains.has(key)) {
+      const domain = domains.get(key);
+      original.append(field(p.type === 'qiniu' ? '原协议私有下载域名' : '原存储公开 CDN 前缀', domain.input,
+        p.type === 'qiniu' ? '仅用于已绑定存储桶的原协议签名域名。留空使用 S3 限时签名。' :
+          '仅用于公开对象。留空使用 S3 限时签名。'));
+    } else if (!original.hidden) {
+      original.append(field('本地与代理图片共用域名', base, '独立线路优先。留空使用本站地址。'));
+    }
+    if (cfg.selected == null) {
+      routeEditor.append(note('当前使用原有下载方式。可添加多条 CDN 线路，随时切换，不影响上传位置。'));
+      return;
+    }
+    const r = cfg.routes[cfg.selected];
+    const routeName = entry(r.label, '例如 国内加速');
+    routeName.maxLength = 80;
+    const endpoint = entry(r.base, 'https://cdn.example.org');
+    const opts = [['proxy', '签名回源 · 私有图片']];
+    if (p.type !== 'local') opts.push(['public', '对象直连 · 公开图片']);
+    const mode = choice(opts, r.mode);
+    const tip = note('');
+    function describeRoute() {
+      tip.textContent = r.mode === 'proxy' ?
+        'CDN 回源到记事本 /api/images/file/，保留签名查询参数并关闭共享缓存。若填写路径前缀，回源时需去掉前缀。' :
+        '直接拼接对象路径，不带签名。仅用于允许公开访问的内容，无法用于未开放的私有桶。';
+    }
+    routeName.oninput = () => {
+      r.label = routeName.value.trim();
+      routeChoice.selectedOptions[0].textContent = r.label || '新线路（待命名）';
+    };
+    endpoint.oninput = () => { r.base = endpoint.value.trim(); };
+    mode.onchange = () => { r.mode = mode.value; describeRoute(); };
+    const remove = button('移除线路', () => {
+      cfg.routes.splice(cfg.selected, 1);
+      cfg.selected = null;
+      showDelivery();
+      sync();
+    }, 'icon-btn');
+    describeRoute();
+    routeEditor.append(group(field('CDN 名称', routeName), field('访问方式', mode)),
+      field('CDN 地址', endpoint), tip, remove);
+  }
+  target.onchange = showDelivery;
+  routeChoice.onchange = () => {
+    delivery.get(target.value).selected = routeChoice.value === '' ? null : Number(routeChoice.value);
+    showDelivery();
+  };
+  showDelivery();
   const sources = h('textarea', { rows: '3', spellcheck: 'false', placeholder: 'https://media.example.org', value: v.image_sources.join('\n') });
-  cdn.append(field('本地与代理图片域名', base, '该域名需将 /api/images/file/ 转发至本站并保留签名参数。'),
-    field('允许展示的外部图片源', sources, '每行一个 HTTPS 来源。仅加载这些来源的 Markdown 图片，留空不显示外链图片。'));
+  cdn.append(field('允许展示的外部图片源', sources, '每行一个 HTTPS 来源。仅加载这些来源的 Markdown 图片，留空不显示外链图片。'));
 
   const tz = entry(v.timezone, 'Asia/Shanghai');
   tz.setAttribute('list', 'pref-zones');
@@ -181,6 +273,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   const nav = h('nav', { 'aria-label': '设置分类' });
   const main = h('div', { class: 'pref-content' }, ...sections);
   function select(i) {
+    if (i === 0) showProfile();
     sections.forEach((s, index) => {
       s.hidden = index !== i;
       nav.children[index].setAttribute('aria-pressed', String(index === i));
@@ -211,11 +304,35 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
       if (JSON.stringify(value) !== JSON.stringify(v[key])) changed[key] = value;
     };
     if (!adding.hidden) {
-      if (validate && !provider.value) throw new Error('请选择接入协议');
-      const profile = { name: providerName.value.trim(), type: provider.value };
+      if (validate && (!providerName.value.trim() || !provider.value)) {
+        select(0); throw new Error('请填写存储名称并选择接入协议。');
+      }
+      const profile = { display_name: providerName.value.trim(), type: provider.value };
       for (const [key, input] of inputs) profile[key] = input.value.trim();
       changed.new_profile = profile;
     } else record('storage', storage.value);
+    for (const p of profiles) {
+      if (label(p).trim() !== p.display_name) {
+        if (!changed.aliases) changed.aliases = {};
+        changed.aliases[p.name] = label(p).trim();
+      }
+      const cfg = delivery.get(p.name);
+      const before = settings.delivery[p.name] || { selected: null, routes: [] };
+      if (validate) {
+        const invalid = cfg.routes.findIndex(r => !r.label || !r.base);
+        if (invalid !== -1) {
+          target.value = p.name;
+          cfg.selected = invalid;
+          showDelivery();
+          select(1);
+          throw new Error('请补全 CDN 名称和地址，或移除未使用的线路。');
+        }
+      }
+      if (JSON.stringify(cfg) !== JSON.stringify(before)) {
+        if (!changed.delivery) changed.delivery = {};
+        changed.delivery[p.name] = cfg;
+      }
+    }
     record('image_gc', gc.checked);
     record('public_url', url.value.trim());
     record('allday_time', time.value);
@@ -245,7 +362,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   }
   function sync() {
     const patch = changes(false);
-    verify.hidden = !['new_profile', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
+    verify.hidden = !['new_profile', 'delivery', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
     save.disabled = busy || !Object.keys(patch).length ||
       (!adding.hidden && provider.value === 's3' && !settings.s3_available);
     error.textContent = '';
