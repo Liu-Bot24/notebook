@@ -1,8 +1,8 @@
 """`server.py backup-stream`: everything the notebook holds, as one gzipped tar on stdout, for off-site pullers.
 
 The tar contains notebook.db (a consistent online copy of the database: notes, folders, to-dos, agents, deliveries,
-version history), images/<key> (every picture still listed in the database, fetched from the Qiniu private bucket)
-and manifest.json (row counts, sizes, SHA-256 of each file). Login and Qiniu credentials are not included.
+version history), images/<key> (every picture still listed in the database, from all configured profiles)
+and manifest.json (row counts, sizes, SHA-256 of each file). Login and storage credentials are not included.
 Nothing is written on the server.
 """
 
@@ -19,7 +19,8 @@ import urllib.error
 import urllib.request
 
 from .config import DATA_DIR
-from .qiniu import load_qiniu
+from .storage import Storage
+from .external import object_path
 
 
 def _add(tar, name, data, mtime):
@@ -41,7 +42,10 @@ def _database_bytes(path):
             tables = [r[0] for r in mem.execute("SELECT name FROM sqlite_master WHERE type='table' "
                                                 "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
             rows = {t: mem.execute('SELECT COUNT(*) FROM "%s"' % t.replace('"', '""')).fetchone()[0] for t in tables}
-            keys = [r[0] for r in mem.execute("SELECT key FROM images ORDER BY key")] if "images" in tables else []
+            columns = {row[1] for row in mem.execute("PRAGMA table_info(images)")}
+            profile = "storage" if "storage" in columns else "'qiniu'"
+            locator = "locator" if "locator" in columns else "''"
+            keys = list(mem.execute("SELECT key,%s,%s FROM images ORDER BY key" % (profile, locator))) if columns else []
             return mem.serialize(), rows, keys
         finally:
             mem.close()
@@ -49,12 +53,11 @@ def _database_bytes(path):
         src.close()
 
 
-def _fetch(qiniu, key):
+def _fetch(backend, key, locator):
     """Image bytes, or None when the bucket no longer has the object. Other failures raise."""
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(qiniu.download_url(key, 600), timeout=60) as resp:
-                return resp.read()
+            return backend.read(key, locator)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -69,9 +72,10 @@ def _fetch(qiniu, key):
 def backup_stream(out):
     t = time.time()
     db, rows, keys = _database_bytes(os.path.join(DATA_DIR, "notebook.db"))
-    qiniu = load_qiniu() if keys else None
-    if keys and qiniu is None:
-        raise RuntimeError("database lists images but Qiniu is not configured")
+    storage = Storage() if keys else None
+    for key, profile, _ in keys:
+        object_path(key)
+        storage.get(profile)
     manifest = {"format": 1, "created_at": int(t),
                 "created_bj": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + 8 * 3600)),
                 "database": {"file": "notebook.db", "bytes": len(db), "sha256": hashlib.sha256(db).hexdigest(), "rows": rows},
@@ -79,13 +83,13 @@ def backup_stream(out):
     with tarfile.open(fileobj=out, mode="w|gz") as tar:
         _add(tar, "notebook.db", db, t)
         del db
-        for key in keys:
-            data = _fetch(qiniu, key)
+        for key, profile, locator in keys:
+            data = _fetch(storage.get(profile), key, locator)
             if data is None:
                 manifest["missing_images"].append(key)
                 continue
             _add(tar, "images/" + key, data, t)
-            manifest["images"].append({"key": key, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            manifest["images"].append({"key": key, "storage": profile, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
         _add(tar, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"), t)
     out.flush()
 
@@ -94,5 +98,5 @@ def main():
     try:
         backup_stream(sys.stdout.buffer)
     except Exception as exc:
-        print("notebook backup failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        print("notebook backup failed: %s (check database and storage profiles)" % type(exc).__name__, file=sys.stderr)
         sys.exit(70)

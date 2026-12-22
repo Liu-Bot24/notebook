@@ -13,7 +13,7 @@ from .config import AUTH_FILE, BJ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_UR
 from .util import hash_password, load_json_file, log
 from .db import Store
 from . import state
-from .qiniu import load_qiniu
+from .storage import Storage
 from .web import Handler, compute_static_version
 from .dates import bj_now
 from .todo_text import parse_date_text
@@ -82,6 +82,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         return init_account()
     if len(sys.argv) > 1 and sys.argv[1] == "check-config":
+        Storage()
         auth = load_json_file(AUTH_FILE)
         if not auth.get("username") or not auth.get("password_hash", "").startswith("pbkdf2_sha256$"):
             sys.exit("登录配置无效")
@@ -103,9 +104,9 @@ def main():
     if not os.path.isfile(AUTH_FILE):
         sys.exit("缺少登录配置，请先执行 python server.py init")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    state.STORAGE = Storage()
     os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
     state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
-    state.QINIU = load_qiniu()
     state.STATIC_VERSION = compute_static_version()
     with open(os.path.join(STATIC_DIR, "index.html"), "rb") as fh:
         state.INDEX_HTML = fh.read().replace(b"__V__", state.STATIC_VERSION.encode("ascii"))
@@ -113,7 +114,7 @@ def main():
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     server.daemon_threads = True
     log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, PUBLIC_URL,
-             "on" if state.QINIU else "off")
+             state.STORAGE.active)
     server.serve_forever()
 
 

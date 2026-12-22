@@ -26,11 +26,11 @@ ROUTES = []
 GZIP_MIN = 1024  # compress JSON and the guide from this size on (the CDN only compresses static files)
 
 
-def route(method, pattern, auth="human"):
+def route(method, pattern, auth="human", raw=False):
     rx = re.compile("^" + pattern + "$")
 
     def deco(fn):
-        ROUTES.append((method, rx, fn, auth))
+        ROUTES.append((method, rx, fn, auth, raw))
         return fn
     return deco
 
@@ -132,16 +132,16 @@ class Handler(BaseHTTPRequestHandler):
         method = "GET" if self.command == "HEAD" else self.command
         try:
             if path.startswith("/api/") or path.startswith("/img/"):
-                for m, rx, fn, auth in ROUTES:
+                for m, rx, fn, auth, raw in ROUTES:
                     match = rx.match(path)
                     if match and m == method:
                         self.authorize(auth, method)
-                        body = self.read_json() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
+                        body = self.read_json() if not raw and method in ("POST", "PUT", "PATCH", "DELETE") else {}
                         result = fn(self, body, **match.groupdict())
                         if result is not None:
                             self.send_json(200, result)
                         return
-                if any(rx.match(path) for _, rx, _, _ in ROUTES):
+                if any(rx.match(path) for _, rx, _, _, _ in ROUTES):
                     raise ApiError(405, "方法不支持")
                 raise ApiError(404, "接口不存在")
             if method != "GET":
@@ -249,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
             return
         csp = ("default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; "
-               "script-src 'self'; connect-src 'self' https://*.qiniup.com https://*.qiniu.com; "
+               "script-src 'self'; connect-src 'self' " + state.STORAGE.upload_origin + "; "
                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.send_bytes(200, state.INDEX_HTML, "text/html; charset=utf-8", [
             ("Cache-Control", "no-store"), ("Content-Security-Policy", csp),

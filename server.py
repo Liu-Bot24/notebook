@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""快捷记事本：单进程 Web 应用，只依赖 Python 标准库（3.8+）。
+"""快捷记事本：单进程 Web 应用，默认仅需 Python 标准库和时区数据。
 
-数据保存在 SQLite；图片直接从浏览器上传到七牛私有空间，服务器只签发上传凭证和限时下载链接。
+数据保存在 SQLite；图片默认保存在本机，可按部署配置接入外部存储。
 代码在 app/ 包里，这个文件是入口：systemd、deploy/dev-server.ps1 和测试都运行它。
 """
 import os

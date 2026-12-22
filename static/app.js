@@ -312,7 +312,7 @@
       const d = document.createElement('div'); d.append(r.cloneContents()); return serialize(d);
     }
     async insertImage(file) {
-      if (!App.imagesEnabled) { toast('图片存储未配置', true); return; }
+      if (!App.imagesEnabled) { toast('图片上传已关闭', true); return; }
       const img = makeImg(null);
       img.classList.add('uploading');
       img.src = URL.createObjectURL(file);
@@ -351,12 +351,19 @@
   async function uploadImage(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB');
     const t = await api('POST', '/api/images/upload-token', { mime: file.type, size: file.size });
-    const fd = new FormData();
-    fd.append('token', t.token);
-    fd.append('key', t.key);
-    fd.append('file', file, 'image');
     let res;
-    try { res = await fetch(t.upload_url, { method: 'POST', body: fd }); } catch (e) { throw new Error('无法连接七牛上传服务'); }
+    try {
+      if (t.method === 'PUT') {
+        res = await fetch(t.upload_path, { method: 'PUT', body: file, redirect: 'error',
+          headers: { 'X-Upload-Token': t.token, 'Content-Type': file.type } });
+      } else {
+        const fd = new FormData();
+        fd.append('token', t.token);
+        fd.append('key', t.key);
+        fd.append('file', file, 'image');
+        res = await fetch(t.upload_url, { method: 'POST', body: fd });
+      }
+    } catch (e) { throw new Error('无法连接图片上传服务'); }
     if (!res.ok) {
       let msg = ''; try { msg = (await res.json()).error; } catch (e) { /* ignore */ }
       throw new Error(msg || ('HTTP ' + res.status));

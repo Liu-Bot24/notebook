@@ -1,0 +1,80 @@
+"""Storage profiles are stable IDs. Switching the default never moves existing objects."""
+import os
+import re
+import secrets
+from pathlib import Path
+
+from .config import DATA_DIR, IMAGE_KEY_RE, QINIU_FILE
+from .external import HttpStorage, S3Storage, read_limited
+from .qiniu import Qiniu, load_qiniu
+from .settings import origin
+from .util import load_json_file
+
+
+class LocalStorage:
+    def __init__(self, directory):
+        self.root = Path(directory).resolve()
+
+    def path(self, key):
+        if not IMAGE_KEY_RE.fullmatch(key):
+            raise ValueError("图片标识无效")
+        path = (self.root / key).resolve()
+        if self.root not in path.parents:
+            raise ValueError("图片路径超出存储目录")
+        return path
+
+    def write(self, key, data, mime):
+        path = self.path(key)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            try:
+                f.write(data)
+                f.flush()
+            except OSError:
+                f.close()
+                path.unlink()
+                raise
+        return ""
+
+    def download_url(self, key, locator):
+        return None
+
+    def read(self, key, locator):
+        try:
+            with self.path(key).open("rb") as f:
+                return read_limited(f)
+        except FileNotFoundError:
+            return None
+
+    def delete(self, key, locator):
+        self.path(key).unlink(missing_ok=True)
+        return True
+
+
+class Storage:
+    def __init__(self):
+        self.profiles = {"local": LocalStorage(os.getenv("NOTEBOOK_IMAGE_DIR") or Path(DATA_DIR) / "images")}
+        # Before profiles, every upload was a Qiniu object. Keep those installations working.
+        legacy = os.getenv("NOTEBOOK_QINIU_JSON") or os.path.isfile(QINIU_FILE)
+        self.active = os.getenv("NOTEBOOK_IMAGE_STORAGE", "qiniu" if legacy else "local")
+        if legacy:
+            self.profiles["qiniu"] = load_qiniu()
+        path = os.getenv("NOTEBOOK_STORAGE_FILE")
+        if path:
+            for name, cfg in load_json_file(path).items():
+                if name in ("local", "qiniu", "disabled") or not re.fullmatch("[a-z][a-z0-9_-]{0,39}", name):
+                    raise ValueError("存储配置名称无效或与内置名称重复")
+                factory = {"http": HttpStorage, "s3": S3Storage, "qiniu": Qiniu}.get(cfg["type"])
+                if not factory:
+                    raise ValueError("不支持的图片存储类型")
+                self.profiles[name] = factory(cfg)
+        self.writer = self.profiles.get(self.active)
+        if not self.writer and self.active != "disabled":
+            raise ValueError("找不到指定的图片存储配置，请核对 NOTEBOOK_IMAGE_STORAGE 和存储文件")
+        self.upload_origin = origin(self.writer.upload_url, allow_path=True) if isinstance(self.writer, Qiniu) else ""
+        self.signing_key = secrets.token_bytes(32)
+
+    def get(self, name):
+        if name not in self.profiles:
+            raise ValueError("缺少历史图片存储配置 %s，请保留该配置" % name)
+        return self.profiles[name]

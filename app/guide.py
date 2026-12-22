@@ -93,7 +93,7 @@ POST %(u)s/api/agent/connect
 | --- | --- | --- |
 | GET | /api/agent/me | 当前连接的信息 |
 | GET | /api/agent/docs | 列出可访问的内容（不含正文，含 rev、长度、所在文件夹） |
-| GET | /api/agent/docs/<id> | 读取一份，返回 `content`、`rev`；含图片时 `images` 给出每个 key 的限时下载链接（2 小时） |
+| GET | /api/agent/docs/<id> | 读取一份，返回 `content`、`rev`；含图片时 `images` 给出每个 key 的下载链接（私有链接通常 2 小时内有效，失效时重新读取） |
 | PUT | /api/agent/docs/<id> | 改写：`{"title"?: "...", "content"?: "...", "base_rev"?: 12}`，省略的字段不变 |
 | POST | /api/agent/docs/<id>/append | 在末尾追加：`{"text": "..."}`（自动补换行） |
 | POST | /api/agent/docs | 新建笔记：`{"title": "...", "content": "..."}`，放在第一份共享笔记所在的文件夹，并加入本连接的可访问范围 |
@@ -277,9 +277,9 @@ POST /api/agent/grants/request {"to": "@b", "channel": "daily-sync", "purpose": 
 
 ## 6. 上传图片（可选）
 
-1. `POST /api/agent/images/upload-token` 得到 `{"upload_url", "token", "key"}`。
-2. 以 multipart/form-data 向 `upload_url` 提交字段 `token`、`key` 和文件字段 `file`。
-3. 把 `![图片](nbimg:<key>)` 写进正文。
+1. 带 Agent 令牌请求 `POST /api/agent/images/upload-token`，正文如 `{"mime":"image/png","size":12345}`，size 为实际字节数，最大 20 MiB。503 表示上传已关闭。
+2. 按返回的 method 向 upload_url 上传，勿转发 Agent 令牌。PUT 时把文件原始字节作为请求体，设置 Content-Type 为申请的 MIME、Content-Length 为实际长度、X-Upload-Token 为返回的 token。POST 或省略 method 时，用 multipart/form-data 提交 token、key 和文件字段 file。
+3. 上传成功后把返回的 markdown（`![图片](nbimg:<key>)`）写进正文。上传凭证 15 分钟内有效。
 
 ## 7. 错误
 

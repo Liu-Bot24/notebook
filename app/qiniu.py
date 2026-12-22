@@ -10,7 +10,8 @@ import urllib.parse
 import urllib.request
 
 from .config import IMAGE_URL_TTL, MAX_IMAGE_BYTES, QINIU_FILE
-from .util import b64u, load_json_file, log, now
+from .external import base_url, read_limited
+from .util import b64u, load_json_file, now
 
 
 # ---------------------------------------------------------------- Qiniu
@@ -19,13 +20,15 @@ class Qiniu:
     """七牛私有空间：浏览器表单直传；下载用 S3 兼容预签名链接，或绑定的自定义域名 + 私有下载凭证。"""
 
     def __init__(self, cfg):
+        if not all(cfg.get(k) for k in ("access_key", "secret_key", "bucket")):
+            raise ValueError("七牛配置不完整")
         self.ak = cfg["access_key"]
         self.sk = cfg["secret_key"].encode("utf-8")
         self.bucket = cfg["bucket"]
-        self.upload_url = cfg.get("upload_url", "https://upload-z0.qiniup.com")
+        self.upload_url = base_url(cfg.get("upload_url", "https://upload-z0.qiniup.com"))
         self.region = cfg.get("s3_region", "cn-east-1")
         self.s3_host = cfg.get("s3_host", "%s.s3.%s.qiniucs.com" % (self.bucket, self.region))
-        self.download_base = (cfg.get("download_base") or "").rstrip("/")
+        self.download_base = base_url(cfg["download_base"]) if cfg.get("download_base") else ""
         self.rs_host = cfg.get("rs_host", "rs.qiniuapi.com")
 
     def upload_token(self, key, expires=900):
@@ -40,7 +43,7 @@ class Qiniu:
         sign = b64u(hmac.new(self.sk, enc.encode("ascii"), hashlib.sha1).digest())
         return "%s:%s:%s" % (self.ak, sign, enc)
 
-    def download_url(self, key, expires=IMAGE_URL_TTL):
+    def download_url(self, key, locator="", expires=IMAGE_URL_TTL):
         if self.download_base:
             deadline = int(now()) + expires
             base = "%s/%s?e=%d" % (self.download_base, urllib.parse.quote(key), deadline)
@@ -72,7 +75,16 @@ class Qiniu:
         sig = hmac.new(k, sts.encode("utf-8"), hashlib.sha256).hexdigest()
         return "https://%s%s?%s&X-Amz-Signature=%s" % (self.s3_host, path, cq, sig)
 
-    def delete(self, key):
+    def read(self, key, locator):
+        try:
+            with urllib.request.urlopen(self.download_url(key, expires=600), timeout=60) as resp:
+                return read_limited(resp)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+
+    def delete(self, key, locator=""):
         path = "/delete/" + b64u(("%s:%s" % (self.bucket, key)).encode("utf-8"))
         date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         ctype = "application/x-www-form-urlencoded"
@@ -90,11 +102,5 @@ class Qiniu:
 
 
 def load_qiniu():
-    try:
-        env = os.environ.pop("NOTEBOOK_QINIU_JSON", None)
-        return Qiniu(json.loads(env) if env else load_json_file(QINIU_FILE))
-    except FileNotFoundError:
-        return None
-    except Exception:
-        log.exception("七牛配置读取失败")
-        return None
+    env = os.environ.pop("NOTEBOOK_QINIU_JSON", None)
+    return Qiniu(json.loads(env) if env else load_json_file(QINIU_FILE))

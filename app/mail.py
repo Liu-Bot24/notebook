@@ -7,6 +7,7 @@ from .agents import (
     MAX_SENDS_PER_DAY, MAX_SEND_MESSAGE, ME)
 from .db import meta_get
 from . import state
+from .images import image_urls
 from .docs import clean_content, clean_title, doc_row, image_keys_in, snippet
 from .dates import to_instant
 from .todos import opt_str
@@ -408,8 +409,8 @@ def with_images(d, *texts):
     keys = set()
     for t in texts:
         keys |= image_keys_in(t)
-    if keys and state.QINIU is not None:
-        d["images"] = {k: state.QINIU.download_url(k) for k in sorted(keys)}
+    if keys:
+        d["images"] = image_urls(keys)
     return d
 
 

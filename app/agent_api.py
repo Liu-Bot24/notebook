@@ -16,7 +16,7 @@ from .guide import agent_guide
 from .web import route
 from .todos import has_todo_scope
 from .mail import agent_by_id, approver_id, inbox_rows, pending_rows
-from .images import issue_upload
+from .images import image_urls, issue_upload
 
 
 # ---------------------------------------------------------------- agent API
@@ -94,8 +94,8 @@ def agent_doc_full(db, r):
     d.pop("snippet", None)
     d["content"] = r["content"]
     keys = sorted(image_keys_in(r["content"]))
-    if keys and state.QINIU is not None:
-        d["images"] = {k: state.QINIU.download_url(k) for k in keys}
+    if keys:
+        d["images"] = image_urls(keys)
     return d
 
 

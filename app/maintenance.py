@@ -41,12 +41,12 @@ def maintenance_once(store):
 
 
 def collect_images(store):
-    """Delete Qiniu objects that no doc, trashed doc, backup version or sent copy references any more (after a 2-day grace)."""
-    if state.QINIU is None:
+    """Delete stored objects that no doc, trashed doc, backup version or sent copy references any more (after a 2-day grace)."""
+    if state.STORAGE is None or state.STORAGE.active == "disabled":
         return
     t = now()
     with store.tx() as db:
-        candidates = [r["key"] for r in db.execute("SELECT key FROM images WHERE created_at < ?", (t - 2 * 86400,))]
+        candidates = db.execute("SELECT key,storage,locator FROM images WHERE created_at < ?", (t - 2 * 86400,)).fetchall()
         if not candidates:
             return
         used = set()
@@ -56,11 +56,16 @@ def collect_images(store):
             used |= image_keys_in(r["content"])
         for r in db.execute("SELECT content FROM sends WHERE content LIKE '%nbimg:%'"):
             used |= image_keys_in(r["content"])
-    orphans = [k for k in candidates if k not in used]
-    for key in orphans:
-        if state.QINIU.delete(key):
-            with store.tx() as db:
-                db.execute("DELETE FROM images WHERE key=?", (key,))
+    orphans = [row for row in candidates if row["key"] not in used]
+    for row in orphans:
+        key = row["key"]
+        try:
+            backend = state.STORAGE.get(row["storage"])
+            if backend.delete(key, row["locator"]):
+                with store.tx() as db:
+                    db.execute("DELETE FROM images WHERE key=?", (key,))
+        except Exception as exc:
+            log.warning("image cleanup deferred: %s", type(exc).__name__)
     if orphans:
         log.info("image gc: %d orphan(s) checked", len(orphans))
 

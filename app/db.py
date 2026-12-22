@@ -98,6 +98,12 @@ class Store:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(SCHEMA)
+            # Older records used Qiniu exclusively, including uploads from old clients.
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(images)")}
+            if "storage" not in cols:
+                self.conn.execute("ALTER TABLE images ADD COLUMN storage TEXT NOT NULL DEFAULT 'qiniu'")
+            if "locator" not in cols:
+                self.conn.execute("ALTER TABLE images ADD COLUMN locator TEXT NOT NULL DEFAULT ''")
             self.migrate_todos()
             self.migrate_mail()
             if not self.conn.execute("SELECT 1 FROM docs WHERE id=?", (PAD_ID,)).fetchone():
