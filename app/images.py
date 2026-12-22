@@ -4,7 +4,7 @@ import secrets
 import threading
 
 from .config import site
-from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES
+from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES
 from .qiniu import Qiniu
 from .util import ApiError, site_time, log, now
 from . import delivery, state
@@ -42,8 +42,8 @@ def issue_upload(body, uploader):
         raise ApiError(400, "图片大小无效")
     if size < 0:
         raise ApiError(400, "图片大小无效")
-    if size > MAX_IMAGE_BYTES:
-        raise ApiError(413, "图片不能超过 20 MB")
+    if size > site().rules.image_mib * 1024 * 1024:
+        raise ApiError(413, "图片不能超过 %d MiB" % site().rules.image_mib)
     t = now()
     key = "n/%s/%s.%s" % (site_time(t, "%Y/%m"), secrets.token_hex(16), IMAGE_TYPES[mime])
     result = {"key": key, "markdown": "![图片](nbimg:%s)" % key}
@@ -53,7 +53,7 @@ def issue_upload(body, uploader):
                        (key, t, mime, size, uploader, storage.active))
         result.update(method="POST", upload_url=storage.writer.upload_url, token=storage.writer.upload_token(key))
     else:
-        payload = "%d.%d.%s" % (t + 900, size, uploader)
+        payload = "%d.%d.%s" % (t + site().rules.upload_minutes * 60, size, uploader)
         path = "/api/images/content/" + key
         result.update(method="PUT", upload_url=site().public_url + path, upload_path=path,
                       token=payload + "." + sign("put:" + storage.active, key, payload))
@@ -85,8 +85,8 @@ def r_put(req, body, key):
             or not lengths[0].isascii() or len(lengths[0]) > 12):
         raise ApiError(400, "请提供图片长度")
     size = int(lengths[0])
-    if size > MAX_IMAGE_BYTES:
-        raise ApiError(413, "图片不能超过 20 MB")
+    if size > site().rules.image_mib * 1024 * 1024:
+        raise ApiError(413, "图片不能超过 %d MiB" % site().rules.image_mib)
     if not size or (int(expected) and size != int(expected)):
         raise ApiError(400, "图片长度与申请不符")
     mime = MIMES.get(key.rsplit(".", 1)[1])
@@ -126,7 +126,7 @@ def resolve(db, key):
 
 
 def signed_url(key, base=None):
-    expires = str(int(now()) + IMAGE_URL_TTL)
+    expires = str(int(now()) + site().rules.download_minutes * 60)
     return "%s/api/images/file/%s?t=%s.%s" % (base or site().image_base_url or site().public_url, key, expires, sign("get", key, expires))
 
 

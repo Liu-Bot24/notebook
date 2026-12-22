@@ -100,3 +100,11 @@
 @media (max-width: 460px) {
   .pref-group { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.pref-rule { margin-top: 14px; border: 1px solid var(--line); border-radius: 9px; }
+.pref-rule summary { padding: 11px 14px; font-weight: 600; cursor: pointer; }
+.pref-limits { padding: 4px 14px; row-gap: 0; }
+@media (max-width: 650px) {
+  .pref-body nav { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .pref-tab { padding-block: 6px; font-size: 13px; }
+}

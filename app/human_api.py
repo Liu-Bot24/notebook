@@ -5,9 +5,7 @@ import json
 import secrets
 
 from .config import site
-from .config import (
-    AUTH_FILE, CODE_ALPHABET, HUMAN, HUMAN_NAME, MAX_VERSIONS, PAD_ID,
-    SESSION_TTL, SHARE_TTL, TODO_ITEM, TODO_SCOPE, TRASH_TTL)
+from .config import AUTH_FILE, CODE_ALPHABET, HUMAN, HUMAN_NAME, PAD_ID, TODO_ITEM, TODO_SCOPE
 from .util import ApiError, id_list, load_json_file, log, new_id, now, sha256_hex, verify_password
 from .agents import ME
 from . import state
@@ -27,7 +25,7 @@ from .mail import agent_by_id, grant_requests, inbox_rows, party, pending_rows
 def r_login(req, body):
     ip = req.client_ip()
     if LOGIN_LIMIT.blocked(ip):
-        raise ApiError(429, "尝试次数过多，请 15 分钟后再试")
+        raise ApiError(429, "尝试次数过多，请稍后再试")
     try:
         cfg = load_json_file(AUTH_FILE)
     except Exception:
@@ -44,8 +42,8 @@ def r_login(req, body):
     t = now()
     with state.STORE.tx() as db:
         db.execute("INSERT INTO sessions(token_hash, created_at, expires_at, last_seen, user_agent) VALUES(?,?,?,?,?)",
-                   (sha256_hex(token), t, t + SESSION_TTL, t, (req.headers.get("User-Agent") or "")[:200]))
-    req.send_json(200, {"ok": True}, [("Set-Cookie", req.cookie_header(token, SESSION_TTL))])
+                   (sha256_hex(token), t, t + site().rules.session_days * 86400, t, (req.headers.get("User-Agent") or "")[:200]))
+    req.send_json(200, {"ok": True}, [("Set-Cookie", req.cookie_header(token, site().rules.session_days * 86400))])
 
 
 @route("POST", "/api/logout", auth="human")
@@ -55,13 +53,22 @@ def r_logout(req, body):
     req.send_json(200, {"ok": True}, [("Set-Cookie", req.cookie_header("", 0))])
 
 
+# Keep the frequently polled session summary small. The settings dialog loads
+# the complete schema on demand, including server-only retention policies.
+EDITOR_RULES = ("agent_chars", "badge_seconds", "folder_chars", "image_mib", "max_alert",
+                "message_chars", "notes_chars", "policy_chars", "poll_seconds", "save_ms",
+                "share_minutes", "title_chars", "todo_chars", "trash_days", "tree_seconds")
+
+
 @route("GET", "/api/me")
 def r_me(req, body):
     with state.STORE.tx() as db:
         n = db.execute("SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done_at IS NULL").fetchone()["n"]
         approvals = pending_rows(db, count=True) + len(grant_requests(db))
         unread = inbox_rows(db, ME, "unread", count=True)
-    return {"ok": True, "public_url": site().public_url, "source_labels": dict(site().source_labels),
+    return {"ok": True, "title": site().title, "rules": {k: getattr(site().rules, k) for k in EDITOR_RULES},
+            "timed_alerts": site().timed_alerts, "day_alerts": site().day_alerts, "delivery_days": site().delivery_days,
+            "public_url": site().public_url, "source_labels": dict(site().source_labels),
             "timezone": site().timezone, "allday_time": site().allday_time, "image_sources": site().image_sources,
             "images": site().storage.writer is not None, "todo_open": n,
             "approvals": approvals, "inbox_unread": unread}
@@ -92,7 +99,7 @@ def r_search(req, body):
     out = []
     with state.STORE.tx() as db:
         for r in db.execute("SELECT * FROM docs WHERE deleted_at IS NULL AND kind<>'agent' AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\') "
-                            "ORDER BY kind='pad' DESC, updated_at DESC LIMIT 100", (like, like)):
+                            "ORDER BY kind='pad' DESC, updated_at DESC LIMIT ?", (like, like, site().rules.search_results)):
             d = doc_public(r, full=False)
             idx = r["content"].lower().find(q.lower())
             if idx >= 0:
@@ -131,7 +138,7 @@ def r_snapshot(req, body, doc_id):
 def r_versions(req, body, doc_id):
     with state.STORE.tx() as db:
         doc_row(db, doc_id, include_deleted=True)
-        return {"versions": versions_of(db, doc_id), "max": MAX_VERSIONS}
+        return {"versions": versions_of(db, doc_id), "max": site().rules.versions}
 
 
 @route("GET", "/api/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)")
@@ -197,7 +204,7 @@ def r_trash_notes(req, body):
 def r_trash(req, body):
     with state.STORE.tx() as db:
         rows = db.execute("SELECT * FROM docs WHERE kind='note' AND deleted_at IS NOT NULL ORDER BY deleted_at DESC").fetchall()
-        return {"notes": [doc_public(r, full=False) for r in rows], "keep_days": TRASH_TTL // 86400}
+        return {"notes": [doc_public(r, full=False) for r in rows], "keep_days": site().rules.trash_days}
 
 
 @route("POST", "/api/trash/restore")
@@ -233,7 +240,7 @@ def r_trash_purge(req, body):
 def clean_folder_name(name):
     if not isinstance(name, str) or not name.strip():
         raise ApiError(400, "文件夹名称不能为空")
-    return name.strip()[:80]
+    return name.strip()[:site().rules.folder_chars]
 
 
 @route("POST", "/api/folders")
@@ -304,7 +311,7 @@ def r_delete_folder(req, body, fid):
 
 @route("POST", "/api/shares")
 def r_create_share(req, body):
-    ids = id_list(body, "doc_ids", 500)
+    ids = id_list(body, "doc_ids", site().rules.share_items)
     ids = list(dict.fromkeys(ids))   # may be empty: the agent then gets only its own notebook
     raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
     t = now()
@@ -323,10 +330,10 @@ def r_create_share(req, body):
             agent_by_id(db, aid)
         sid = new_id()
         db.execute("INSERT INTO shares(id, code_hash, doc_ids, created_at, expires_at, agent_id) VALUES(?,?,?,?,?,?)",
-                   (sid, sha256_hex(raw), json.dumps(ids), t, t + SHARE_TTL, aid))
+                   (sid, sha256_hex(raw), json.dumps(ids), t, t + site().rules.share_minutes * 60, aid))
     code = format_code(raw)
-    return {"id": sid, "code": code, "expires_at": t + SHARE_TTL, "docs": docs,
-            "text": share_text(code, t + SHARE_TTL, docs)}
+    return {"id": sid, "code": code, "expires_at": t + site().rules.share_minutes * 60, "docs": docs,
+            "text": share_text(code, t + site().rules.share_minutes * 60, docs)}
 
 
 def share_public(db, s):

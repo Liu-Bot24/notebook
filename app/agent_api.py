@@ -5,7 +5,7 @@ import re
 import secrets
 
 from .config import site
-from .config import MAX_VERSIONS, TODO_SCOPE
+from .config import TODO_SCOPE
 from .util import ApiError, new_id, now, sha256_hex
 from .agents import INTAKE_LABEL, create_agent
 from . import state
@@ -33,7 +33,7 @@ def r_connect(req, body):
     if CODE_LIMIT.blocked(ip):
         raise ApiError(429, "尝试次数过多，请稍后再试")
     raw = normalize_code(body.get("code"))
-    name = re.sub(r"\s+", " ", str(body.get("agent_name") or "")).strip()[:40] or "Agent"
+    name = re.sub(r"\s+", " ", str(body.get("agent_name") or "")).strip()[:site().rules.agent_chars] or "Agent"
     t = now()
     with state.STORE.tx() as db:
         s = db.execute("SELECT * FROM shares WHERE code_hash=?", (sha256_hex(raw),)).fetchone() if len(raw) == 8 else None
@@ -181,7 +181,7 @@ def r_agent_snapshot(req, body, doc_id):
 def r_agent_versions(req, body, doc_id):
     with state.STORE.tx() as db:
         agent_doc(db, req.agent, doc_id)
-        return {"versions": versions_of(db, doc_id), "max": MAX_VERSIONS}
+        return {"versions": versions_of(db, doc_id), "max": site().rules.versions}
 
 
 @route("GET", "/api/agent/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions/(?P<vid>[0-9]+)", auth="agent")

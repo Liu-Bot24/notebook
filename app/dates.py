@@ -61,7 +61,7 @@ def to_instant(v, field):
             dt = None
         if dt is not None:
             return normalize(dt.replace(tzinfo=site().zone) if dt.tzinfo is None else dt)
-    raise ApiError(400, "%s 必须是 ISO 8601 时间（如 2026-11-30T15:00:00+08:00）或 Unix 秒" % field)
+    raise ApiError(400, "%s 必须是 ISO 8601 时间（如 2026-11-30T15:00:00Z）或 Unix 秒" % field)
 
 
 def due_instant(d, hm):

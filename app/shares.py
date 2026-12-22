@@ -2,6 +2,7 @@
 
 import re
 import threading
+import os
 
 from .util import now
 
@@ -48,5 +49,13 @@ class RateLimiter:
             self.all.append(t)
 
 
-LOGIN_LIMIT = RateLimiter(8, 40, 900)
-CODE_LIMIT = RateLimiter(15, 60, 900)
+def rate_limit(prefix, per_ip, total, seconds=900):
+    values = [int(os.getenv("NOTEBOOK_" + prefix + "_" + k, v))
+              for k, v in (("PER_IP", per_ip), ("TOTAL", total), ("WINDOW_SECONDS", seconds))]
+    if min(values) < 1:
+        raise ValueError("频率限制必须为正整数")
+    return RateLimiter(*values)
+
+
+LOGIN_LIMIT = rate_limit("LOGIN", 8, 40)
+CODE_LIMIT = rate_limit("CONNECT", 15, 60)

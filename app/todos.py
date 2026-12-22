@@ -4,9 +4,7 @@ import json
 import re
 import uuid
 
-from .config import (
-    EXT_KEY_RE, HUMAN, HUMAN_NAME, MAX_ALERT, MAX_SOURCE_TEXT, MAX_TODO_NOTES,
-    MAX_TODO_TEXT, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP)
+from .config import site, EXT_KEY_RE, HUMAN, HUMAN_NAME, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP
 from .util import ApiError, new_id, now
 from .db import meta_get
 from .dates import (
@@ -39,8 +37,8 @@ def clean_todo_text(t):
     t = re.sub(r"\s+", " ", t).strip()
     if not t:
         raise ApiError(400, "待办内容不能为空")
-    if len(t) > MAX_TODO_TEXT:
-        raise ApiError(400, "待办内容过长（最多 %d 字）" % MAX_TODO_TEXT)
+    if len(t) > site().rules.todo_chars:
+        raise ApiError(400, "待办内容过长（最多 %d 字）" % site().rules.todo_chars)
     return t
 
 
@@ -184,7 +182,7 @@ def todo_fields(body):
     if "title" in body or "text" in body:
         f["text"] = clean_todo_text(body["title"] if "title" in body else body["text"])
     if "notes" in body:
-        f["notes"] = opt_str(body["notes"], "notes", MAX_TODO_NOTES) or ""
+        f["notes"] = opt_str(body["notes"], "notes", site().rules.notes_chars) or ""
     if "due" in body:
         v = body["due"]
         if v in (None, ""):
@@ -206,14 +204,14 @@ def todo_fields(body):
     if "alert_minutes" in body:
         v = body["alert_minutes"]
         if v is not None:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= MAX_ALERT:
-                raise ApiError(400, "alert_minutes 必须是 0 到 %d 的整数，或 null 表示不提醒" % MAX_ALERT)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= site().rules.max_alert:
+                raise ApiError(400, "alert_minutes 必须是 0 到 %d 的整数，或 null 表示不提醒" % site().rules.max_alert)
             v = int(v)
         f["alert_minutes"] = v
     if "source" in body:
         f["source"] = opt_str(body["source"], "source", 40, oneline=True)
     if "source_text" in body:
-        f["source_text"] = opt_str(body["source_text"], "source_text", MAX_SOURCE_TEXT)
+        f["source_text"] = opt_str(body["source_text"], "source_text", site().rules.source_chars)
     if "needs_review" in body:
         f["needs_review"] = 1 if body["needs_review"] else 0
     if "review_note" in body:

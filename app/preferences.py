@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config, delivery
+from . import config, delivery, policy
 from .external import HttpStorage, S3Storage
 from .qiniu import Qiniu
 from .settings import origin
@@ -25,9 +25,9 @@ _base = None
 _saved = {}
 _current = None
 _generation = ""
-FIELDS = {"public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
+FIELDS = {"timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
           "timezone", "allday_time", "storage"}
-SENSITIVE = {"delivery", "public_url", "image_base_url", "domains", "new_profile"}
+SENSITIVE = {"rules", "delivery", "public_url", "image_base_url", "domains", "new_profile"}
 
 
 def require(ok, message):
@@ -55,7 +55,19 @@ def validate(fields):
     require(isinstance(fields, dict) and fields.keys() <= FIELDS, "有不支持的设置项")
     values = {}
     for key, v in fields.items():
-        if key == "timezone":
+        if key in ("timed_alerts", "day_alerts", "delivery_days"):
+            try:
+                v = policy.presets(v)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from None
+        elif key == "title":
+            v = delivery.display_name(v)
+        elif key == "rules":
+            try:
+                v = policy.apply(config.DEFAULT_SITE.rules, v)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from None
+        elif key == "timezone":
             require(isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9_+/-]{1,80}", v), "请填写 IANA 时区名称")
             try:
                 values["zone"] = config.timezone_for(v)
@@ -174,8 +186,9 @@ def public():
     with LOCK:
         s = _current
         values = {k: getattr(s, k) for k in FIELDS - {"storage", "source_labels"}}
-        values.update(storage=s.storage.active, source_labels=dict(s.source_labels))
+        values.update(rules=s.rules._asdict(), storage=s.storage.active, source_labels=dict(s.source_labels))
         return {"version": _generation, "values": values,
+                "rule_schema": policy.schema(),
                 "protocols": [
                     {"id": "s3", "title": "S3 兼容接口", "region": config.S3_REGION},
                     {"id": "http", "title": "HTTP 图床 / 对象接口"},
@@ -213,6 +226,11 @@ def update(version, changes):
         data = copy.deepcopy(_saved)
         fields = data.setdefault("fields", {})
         for k in changes.keys() & FIELDS:
+            if k == "rules" and changes[k] is not None:
+                require(isinstance(changes[k], dict), "请填写有效的规则")
+                rules = fields.setdefault("rules", {})
+                rules.update(changes[k])
+                continue
             if changes[k] is None:
                 fields.pop(k, None)
             else:
@@ -264,6 +282,8 @@ def update(version, changes):
             actual = candidate.storage.active if key == "storage" else getattr(candidate, key)
             if actual == default:
                 fields.pop(key)
+            elif key == "rules":
+                fields[key] = {k: v for k, v in actual._asdict().items() if v != getattr(default, k)}
         for name in list(data.get("domains", {})):
             provider = _base.profiles.get(name)
             if provider and data["domains"][name] == (getattr(provider, "download_base", None) or getattr(provider, "cdn", "") or ""):

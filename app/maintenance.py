@@ -6,7 +6,7 @@ import time
 import traceback
 
 from .config import site, snapshot
-from .config import BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
+from .config import DATA_DIR, MAINTENANCE_SECONDS
 from .util import site_time, log, now
 from . import state
 from .docs import image_keys_in, purge_docs
@@ -22,11 +22,11 @@ def maintenance_once(store):
         db.execute("DELETE FROM sessions WHERE expires_at < ?", (t,))
         db.execute("DELETE FROM shares WHERE used_at IS NULL AND expires_at < ?", (t - 86400,))
         old = [r["id"] for r in db.execute("SELECT id FROM docs WHERE kind IN ('note', 'agent') AND deleted_at IS NOT NULL "
-                                           "AND deleted_at < ?", (t - TRASH_TTL,))]
+                                           "AND deleted_at < ?", (t - site().rules.trash_days * 86400,))]
         purge_docs(db, old)
         todo_purge(db, db.execute("SELECT id, seq FROM todos WHERE deleted_at IS NOT NULL AND deleted_at < ?",
-                                  (t - TRASH_TTL,)).fetchall())
-        db.execute("DELETE FROM todo_history WHERE at < ?", (t - HISTORY_TTL,))
+                                  (t - site().rules.trash_days * 86400,)).fetchall())
+        db.execute("DELETE FROM todo_history WHERE at < ?", (t - site().rules.history_days * 86400,))
         last = db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
     day = site_time(t, "%Y%m%d")
     if not last or last["v"] != day:
@@ -37,18 +37,18 @@ def maintenance_once(store):
             if not os.path.exists(target):
                 store.conn.execute("VACUUM INTO ?", (target,))
             store.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('last_backup_day', ?)", (day,))
-        for old_file in sorted(glob.glob(os.path.join(backup_dir, "notebook-*.db")))[:-BACKUP_KEEP]:
+        for old_file in sorted(glob.glob(os.path.join(backup_dir, "notebook-" + "[0-9]" * 8 + ".db")))[:-site().rules.backup_keep]:
             os.remove(old_file)
         collect_images(store)
 
 
 def collect_images(store):
-    """Delete stored objects that no doc, trashed doc, backup version or sent copy references any more (after a 2-day grace)."""
+    """Delete stored objects that no doc, trashed doc, backup version or sent copy references any more after the configured grace period."""
     if not site().image_gc or site().storage is None or site().storage.active == "disabled":
         return
     t = now()
     with store.tx() as db:
-        candidates = db.execute("SELECT key,storage,locator FROM images WHERE created_at < ?", (t - 2 * 86400,)).fetchall()
+        candidates = db.execute("SELECT key,storage,locator FROM images WHERE created_at < ?", (t - site().rules.orphan_days * 86400,)).fetchall()
         if not candidates:
             return
         used = set()
@@ -84,4 +84,4 @@ def maintenance_loop(store):
             maintenance_once(store)
         except Exception:
             log.error("maintenance failed\n%s", traceback.format_exc())
-        time.sleep(3600)
+        time.sleep(MAINTENANCE_SECONDS)

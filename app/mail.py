@@ -1,10 +1,8 @@
 """Agent notebooks, deliveries and intake approval: model and views."""
 
-from .config import MAX_TITLE
+from .config import site
 from .util import ApiError, new_id, now
-from .agents import (
-    CHANNEL_RE, EVERYONE, INTAKE_LABEL, MAIL_FOLDER_NAME, MAX_AGENT_NOTES, MAX_RECIPIENTS,
-    MAX_SENDS_PER_DAY, MAX_SEND_MESSAGE, ME)
+from .agents import CHANNEL_RE, EVERYONE, INTAKE_LABEL, MAIL_FOLDER_NAME, ME
 from .db import meta_get
 from . import state
 from .images import image_urls
@@ -62,7 +60,7 @@ def pending_rows(db, recipient=None, exclude_recipient=None, count=False):
         args.append(exclude_recipient)
     if count:
         return db.execute(sql, args).fetchone()[0]
-    return db.execute(sql + " ORDER BY s.created_at LIMIT 300", args).fetchall()
+    return db.execute(sql + " ORDER BY s.created_at LIMIT ?", [*args, site().rules.thread_page]).fetchall()
 
 
 def agent_public(db, a):
@@ -180,7 +178,7 @@ def decide(db, sid, recipient, decision, by, note=None):
         raise ApiError(400, "decision 只能是 accept 或 decline")
     status = "accepted" if decision == "accept" else "declined"
     db.execute("UPDATE send_to SET status=?, decided_by=?, decided_at=?, decision_note=? WHERE send_id=? AND recipient=?",
-               (status, by, now(), (note or "")[:MAX_SEND_MESSAGE] or None, sid, recipient))
+               (status, by, now(), (note or "")[:site().rules.message_chars] or None, sid, recipient))
     return status
 
 
@@ -190,8 +188,8 @@ def add_grant(db, recipient, sender, channel, note, by, user_said=None, expires_
     gid = new_id()
     db.execute("INSERT INTO grants(id, recipient, sender, channel, note, status, created_at, created_by, user_said, expires_at) "
                "VALUES(?,?,?,?,?,?,?,?,?,?)",
-               (gid, recipient, sender, channel or "", (note or "")[:MAX_SEND_MESSAGE], status, now(), by,
-                (user_said or "")[:MAX_SEND_MESSAGE] or None, expires_at))
+               (gid, recipient, sender, channel or "", (note or "")[:site().rules.message_chars], status, now(), by,
+                (user_said or "")[:site().rules.message_chars] or None, expires_at))
     if status == "active":
         reevaluate_pending(db, recipient)
     return db.execute("SELECT * FROM grants WHERE id=?", (gid,)).fetchone()
@@ -208,7 +206,7 @@ def user_words(body):
     said = body.get("user_said")
     if not isinstance(said, str) or len(said.strip()) < 2:
         raise ApiError(400, "需要 user_said：用户在对话里同意的原话。只有用户明确同意时才能调用")
-    return said.strip()[:MAX_SEND_MESSAGE]
+    return said.strip()[:site().rules.message_chars]
 
 
 # -- access
@@ -273,8 +271,8 @@ def own_note(db, agent_id, nid, deleted=False):
 def create_agent_note(db, agent_id, editor, editor_name, title, content, reply_to=None, thread_id=None, copied_from=None):
     n = db.execute("SELECT COUNT(*) AS n FROM docs WHERE kind='agent' AND owner_agent=? AND deleted_at IS NULL",
                    (agent_id,)).fetchone()["n"]
-    if n >= MAX_AGENT_NOTES:
-        raise ApiError(429, "记事本已有 %d 篇笔记，达到上限" % MAX_AGENT_NOTES)
+    if n >= site().rules.agent_notes:
+        raise ApiError(429, "记事本已有 %d 篇笔记，达到上限" % site().rules.agent_notes)
     low = db.execute("SELECT MIN(position) AS p FROM docs WHERE kind='agent' AND owner_agent=?", (agent_id,)).fetchone()["p"]
     nid, t = new_id(), now()
     db.execute("INSERT INTO docs(id, kind, title, content, rev, position, created_at, updated_at, editor, editor_name, "
@@ -346,8 +344,8 @@ def do_send(db, sender, r, body):
         raise ApiError(400, "\"*\"（所有 Agent）只能用于 visible；投递请逐个列出收件人")
     if ME in recipients and mode != "deliver":
         raise ApiError(400, "用户本来就能看到所有笔记；发给用户请用 deliver")
-    if len(recipients) > MAX_RECIPIENTS:
-        raise ApiError(400, "一次最多 %d 个收件人" % MAX_RECIPIENTS)
+    if len(recipients) > site().rules.recipients:
+        raise ApiError(400, "一次最多 %d 个收件人" % site().rules.recipients)
     t = now()
     starts = ts_opt(body.get("starts_at"), "starts_at") or t
     expires = ts_opt(body.get("expires_at"), "expires_at")
@@ -355,13 +353,13 @@ def do_send(db, sender, r, body):
         raise ApiError(400, "expires_at 必须晚于现在和 starts_at")
     if sender != ME:
         sent = db.execute("SELECT COUNT(*) AS n FROM sends WHERE sender=? AND created_at>?", (sender, t - 86400)).fetchone()["n"]
-        if sent >= MAX_SENDS_PER_DAY:
-            raise ApiError(429, "24 小时内最多发送 %d 次" % MAX_SENDS_PER_DAY)
+        if sent >= site().rules.sends:
+            raise ApiError(429, "24 小时内最多发送 %d 次" % site().rules.sends)
     sid = new_id()
     db.execute("INSERT INTO sends(id, note_id, sender, mode, channel, message, title, content, rev, created_at, starts_at, expires_at) "
                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                (sid, r["id"], sender, mode, clean_channel(body.get("channel")),
-                opt_str(body.get("message"), "message", MAX_SEND_MESSAGE), r["title"], r["content"], r["rev"],
+                opt_str(body.get("message"), "message", site().rules.message_chars), r["title"], r["content"], r["rev"],
                 t, max(starts, t), expires))
     s = db.execute("SELECT * FROM sends WHERE id=?", (sid,)).fetchone()
     for rc in recipients:
@@ -449,7 +447,7 @@ def note_full(db, r, viewer, access, grant):
     return with_images(d, r["content"])
 
 
-def inbox_rows(db, viewer, status="open", since=None, limit=200, count=False):
+def inbox_rows(db, viewer, status="open", since=None, limit=None, count=False):
     """A recipient's delivered items, newest first; with count=True only their number."""
     t = now()
     sql = ("SELECT " + ("COUNT(*)" if count else "s.*, st.status AS intake, st.decided_by, st.read_at, st.archived_at") +
@@ -471,7 +469,7 @@ def inbox_rows(db, viewer, status="open", since=None, limit=200, count=False):
         args.append(since)
     if count:
         return db.execute(sql, args).fetchone()[0]
-    return db.execute(sql + " ORDER BY s.starts_at DESC LIMIT ?", args + [limit]).fetchall()
+    return db.execute(sql + " ORDER BY s.starts_at DESC LIMIT ?", args + [limit if limit is not None else site().rules.mail_page]).fetchall()
 
 
 def inbox_item(db, s):
@@ -541,7 +539,7 @@ def thread_of(db, viewer, nid):
     r, _, _ = readable_note(db, viewer, nid)
     root = thread_root(r)
     rows = db.execute("SELECT * FROM docs WHERE (id=? OR thread_id=?) AND kind IN ('agent', 'note') AND deleted_at IS NULL "
-                      "ORDER BY created_at LIMIT 300", (root, root)).fetchall()
+                      "ORDER BY created_at LIMIT ?", (root, root, site().rules.thread_page)).fetchall()
     out = []
     for x in rows:
         try:
@@ -558,7 +556,7 @@ def thread_of(db, viewer, nid):
 
 def reply_title(t):
     t = t or "无标题"
-    return (t if t.startswith("Re: ") else "Re: " + t)[:MAX_TITLE]
+    return (t if t.startswith("Re: ") else "Re: " + t)[:site().rules.title_chars]
 
 
 def reply_targets(db, viewer, r, body):

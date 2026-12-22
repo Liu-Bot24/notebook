@@ -2,11 +2,9 @@
 
 import re
 
-from .config import HUMAN, HUMAN_NAME, MAX_VERSIONS, TRASH_TTL
+from .config import site, HUMAN, HUMAN_NAME
 from .util import ApiError, now
-from .agents import (
-    AID, EVERYONE, GID, HANDLE_RE, INTAKE_MODES, MAX_POLICY,
-    MAX_SEND_MESSAGE, ME, NID, RESERVED_HANDLES, SID)
+from .agents import AID, EVERYONE, GID, HANDLE_RE, INTAKE_MODES, ME, NID, RESERVED_HANDLES, SID
 from .db import meta_get
 from . import state
 from .docs import (
@@ -88,7 +86,7 @@ def r_nb_delete(req, body, nid):
     with state.STORE.tx() as db:
         own_note(db, req.agent["agent_id"], nid)
         db.execute("UPDATE docs SET deleted_at=? WHERE id=?", (now(), nid))
-    return {"ok": True, "keep_days": TRASH_TTL // 86400}
+    return {"ok": True, "keep_days": site().rules.trash_days}
 
 
 @route("POST", "/api/agent/notebook/" + NID + "/restore", auth="agent")
@@ -103,7 +101,7 @@ def r_nb_restore(req, body, nid):
 def r_nb_versions(req, body, nid):
     with state.STORE.tx() as db:
         own_note(db, req.agent["agent_id"], nid)
-        return {"versions": versions_of(db, nid), "max": MAX_VERSIONS}
+        return {"versions": versions_of(db, nid), "max": site().rules.versions}
 
 
 @route("GET", "/api/agent/notebook/" + NID + "/versions/(?P<vid>[0-9]+)", auth="agent")
@@ -141,7 +139,7 @@ def r_nb_sends(req, body, nid):
 @route("GET", "/api/agent/sent", auth="agent")
 def r_agent_sent(req, body):
     with state.STORE.tx() as db:
-        rows = db.execute("SELECT * FROM sends WHERE sender=? ORDER BY created_at DESC LIMIT 200", (req.agent["agent_id"],)).fetchall()
+        rows = db.execute("SELECT * FROM sends WHERE sender=? ORDER BY created_at DESC LIMIT ?", (req.agent["agent_id"], site().rules.mail_page)).fetchall()
         return {"sends": [send_public(db, s) for s in rows]}
 
 
@@ -244,8 +242,8 @@ def r_agent_shared(req, body):
     with state.STORE.tx() as db:
         rows = db.execute("SELECT s.*, st.recipient, st.status FROM sends s JOIN send_to st ON st.send_id=s.id "
                           "WHERE st.recipient IN (?, '*') AND s.mode='visible' AND s.sender<>? AND st.revoked_at IS NULL "
-                          "AND " + live_send_sql() + " ORDER BY st.recipient='*', s.starts_at DESC LIMIT 300",
-                          (me, me, t, t)).fetchall()
+                          "AND " + live_send_sql() + " ORDER BY st.recipient='*', s.starts_at DESC LIMIT ?",
+                          (me, me, t, t, site().rules.thread_page)).fetchall()
         out, seen = [], set()
         for s in rows:
             r = db.execute("SELECT * FROM docs WHERE id=? AND deleted_at IS NULL", (s["note_id"],)).fetchone()
@@ -319,7 +317,7 @@ def r_agent_grants(req, body):
 def r_agent_grant_request(req, body):
     """A sender asks the user, ahead of time, to let a recurring flow reach a recipient without approval each time."""
     me = req.agent["agent_id"]
-    purpose = opt_str(body.get("purpose"), "purpose", MAX_SEND_MESSAGE)
+    purpose = opt_str(body.get("purpose"), "purpose", site().rules.message_chars)
     if not purpose:
         raise ApiError(400, "purpose 必填：写清这条长期授权用来做什么，例如「每天 21:00 同步当日待办」")
     with state.STORE.tx() as db:
@@ -367,7 +365,7 @@ def r_agent_approvals(req, body):
 @route("POST", "/api/agent/approvals/decide", auth="agent")
 def r_agent_approval_decide(req, body):
     me = req.agent["agent_id"]
-    if not opt_str(body.get("reason"), "reason", MAX_SEND_MESSAGE):
+    if not opt_str(body.get("reason"), "reason", site().rules.message_chars):
         raise ApiError(400, "reason 必填：写明依据用户的哪条准则做出这个决定")
     with state.STORE.tx() as db:
         require_approver(db, req)
@@ -390,7 +388,7 @@ def r_agent_update(req, body, aid):
     with state.STORE.tx() as db:
         agent_by_id(db, aid)
         if "name" in body:
-            name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:40]
+            name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:site().rules.agent_chars]
             if not name:
                 raise ApiError(400, "名字不能为空")
             db.execute("UPDATE agents SET name=? WHERE id=?", (name, aid))
@@ -426,11 +424,11 @@ def r_agent_delete(req, body, aid):
     return {"ok": True}
 
 
-def received_list(db, viewer, limit=200):
+def received_list(db, viewer, limit=None):
     """Everything sent to `viewer` (deliveries and shares), newest first, one entry per (send, viewer) row."""
     rows = db.execute("SELECT s.*, st.status AS intake, st.read_at, st.archived_at, st.revoked_at AS rc_revoked, st.via_all "
                       "FROM sends s JOIN send_to st ON st.send_id=s.id WHERE st.recipient=? ORDER BY s.created_at DESC LIMIT ?",
-                      (viewer, limit)).fetchall()
+                      (viewer, limit if limit is not None else site().rules.mail_page)).fetchall()
     out = []
     for s in rows:
         r = db.execute("SELECT id, title, deleted_at FROM docs WHERE id=?", (s["note_id"],)).fetchone()
@@ -451,12 +449,12 @@ def r_agent_notebook_human(req, body, aid):
                            "ORDER BY position, created_at DESC", (aid,)).fetchall()
         deleted = db.execute("SELECT * FROM docs WHERE kind='agent' AND owner_agent=? AND deleted_at IS NOT NULL "
                              "ORDER BY deleted_at DESC", (aid,)).fetchall()
-        sent = db.execute("SELECT * FROM sends WHERE sender=? ORDER BY created_at DESC LIMIT 200", (aid,)).fetchall()
+        sent = db.execute("SELECT * FROM sends WHERE sender=? ORDER BY created_at DESC LIMIT ?", (aid, site().rules.mail_page)).fetchall()
         grants = db.execute("SELECT * FROM grants WHERE (recipient=? OR sender=?) AND revoked_at IS NULL AND status<>'declined' "
                             "ORDER BY created_at DESC", (aid, aid)).fetchall()
         return {"agent": agent_public(db, a) if not a["deleted_at"] else party(db, aid),
                 "notes": [note_meta(db, r, with_visibility=True) for r in notes],
-                "deleted": [note_meta(db, r) for r in deleted], "keep_days": TRASH_TTL // 86400,
+                "deleted": [note_meta(db, r) for r in deleted], "keep_days": site().rules.trash_days,
                 "received": received_list(db, aid), "sent": [send_public(db, s) for s in sent],
                 "grants": [grant_public(db, g) for g in grants]}
 
@@ -547,7 +545,7 @@ def r_approval_settings(req, body):
                 db.execute("DELETE FROM meta WHERE k='approver_agent'")
         if "policy" in body:
             db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('approval_policy', ?)",
-                       (opt_str(body.get("policy"), "policy", MAX_POLICY) or "",))
+                       (opt_str(body.get("policy"), "policy", site().rules.policy_chars) or "",))
         return {"approver": approver_id(db), "policy": meta_get(db, "approval_policy") or ""}
 
 
@@ -559,7 +557,7 @@ def r_grant_create(req, body):
         if rc == ME or sd == ME:
             raise ApiError(400, "授权只用于 Agent 之间")
         return grant_public(db, add_grant(db, rc, sd, clean_channel(body.get("channel")),
-                                          opt_str(body.get("note"), "note", MAX_SEND_MESSAGE), "user",
+                                          opt_str(body.get("note"), "note", site().rules.message_chars), "user",
                                           expires_at=ts_opt(body.get("expires_at"), "expires_at")))
 
 

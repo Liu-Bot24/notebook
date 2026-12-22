@@ -150,7 +150,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   showProfile();
   const images = panel(h('div', { class: 'pref-title' }, heading('图片存储'), add), existing, adding,
     note('切换存储只影响新上传的图片，不会搬动已有文件。'),
-    h('label', { class: 'pref-toggle' }, h('span', {}, '自动清理图片', note('清理上传超过两天、且笔记与历史版本都不再引用的图片。')), gc));
+    h('label', { class: 'pref-toggle' }, h('span', {}, '自动清理图片', note('清理上传超过 ' + v.rules.orphan_days + ' 天且不再被引用的图片。保留时间可在「使用规则」修改。')), gc));
 
   const domains = new Map();
   for (const p of profiles.filter(p => 'domain' in p)) {
@@ -230,9 +230,9 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   const sources = h('textarea', { rows: '3', spellcheck: 'false', placeholder: 'https://media.example.org', value: v.image_sources.join('\n') });
   cdn.append(field('允许展示的外部图片源', sources, '每行一个 HTTPS 来源。仅加载这些来源的 Markdown 图片，留空不显示外链图片。'));
 
-  const tz = entry(v.timezone, 'Asia/Shanghai');
+  const tz = entry(v.timezone, 'IANA 时区名称');
   tz.setAttribute('list', 'pref-zones');
-  const options = new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'America/New_York', 'Europe/London', 'UTC',
+  const options = new Set([v.timezone, 'UTC',
     ...((Intl.supportedValuesOf && Intl.supportedValuesOf('timeZone')) || [])]);
   const zones = h('datalist', { id: 'pref-zones' }, ...[...options].map(value => h('option', { value })));
   const time = entry(v.allday_time, '', 'time');
@@ -247,9 +247,17 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   previewTime();
   tz.addEventListener('input', previewTime);
   time.addEventListener('input', previewTime);
+  const presets = new Map();
+  const preset = (key, label) => {
+    const input = entry(v[key].join(', '));
+    presets.set(key, input);
+    return field(label, input, '多个数值用逗号分隔，留空移除这些预设。');
+  };
   const reminders = panel(heading('提醒时间'), preview, field('站点时区', tz), zones, field('全天事项提醒时间', time),
+    preset('timed_alerts', '定时事项提前提醒（分钟）'), preset('day_alerts', '全天事项提前提醒（天）'),
     note('变更时区会保留原日期和钟表时间，实际提醒时刻会随时区改变。日历订阅和 Agent 也会使用这里的设置。'));
 
+  const title = entry(v.title, '站点名称');
   const url = entry(v.public_url, 'https://notes.example.org');
   const rows = h('div', { class: 'pref-rows' });
   function addLabel(k, title) {
@@ -263,13 +271,34 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     return key;
   }
   Object.entries(v.source_labels).forEach(([key, title]) => addLabel(key, title));
-  const general = panel(heading('站点与来源'), field('公开访问地址', url,
+  const general = panel(heading('站点与来源'), field('站点名称', title), field('公开访问地址', url,
     '用于 Agent 邀请和日历订阅。请先配置好新域名和 HTTPS，修改这里不会切换服务器域名。'),
+    preset('delivery_days', '投递有效期选项（天）'),
     h('div', { class: 'pref-title pref-sub' }, h('strong', { text: '提醒来源名称' }),
       button('＋ 添加来源', () => { addLabel('', '').focus(); sync(); }, 'icon-btn')),
     rows, note('左侧是写入方使用的来源标识，右侧是网页显示的名称。未设置时显示原标识。'));
 
-  const sections = [images, cdn, reminders, general];
+  const rules = panel(heading('使用规则'),
+    note('缩短保留时间或减少版本数后，后续清理或保存会按新值执行，已清理的内容无法在网页恢复。'));
+  const ruleFields = new Map();
+  const groups = new Map();
+  for (const rule of settings.rule_schema) {
+    if (!groups.has(rule.group)) {
+      const body = h('div', { class: 'pref-group pref-limits' });
+      const section = h('details', { class: 'pref-rule', open: !groups.size },
+        h('summary', { text: rule.group }), body);
+      rules.append(section);
+      groups.set(rule.group, body);
+    }
+    const control = entry(v.rules[rule.key], '', 'number');
+    control.min = rule.minimum;
+    control.max = rule.maximum;
+    control.required = true;
+    control.step = 1;
+    groups.get(rule.group).append(field(rule.label + '（' + rule.unit + '）', control));
+    ruleFields.set(rule.key, control);
+  }
+  const sections = [images, cdn, reminders, general, rules];
   const nav = h('nav', { 'aria-label': '设置分类' });
   const main = h('div', { class: 'pref-content' }, ...sections);
   function select(i) {
@@ -280,7 +309,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     });
     main.scrollTop = 0;
   }
-  ['图片存储', 'CDN 与图源', '提醒时间', '站点与来源'].forEach((text, i) => {
+  ['图片存储', 'CDN 与图源', '提醒时间', '站点与来源', '使用规则'].forEach((text, i) => {
     nav.append(button(text, () => select(i), 'pref-tab'));
   });
   select(0);
@@ -288,7 +317,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   const password = entry('', '当前登录密码', 'password');
   password.autocomplete = 'current-password';
   password.setAttribute('aria-label', '当前登录密码');
-  const verify = h('div', { class: 'pref-verify', hidden: true }, note('更改存储或访问地址需验证身份'), password);
+  const verify = h('div', { class: 'pref-verify', hidden: true }, note('请验证身份以保存敏感设置'), password);
   const save = button('保存设置', submit, 'btn btn-primary');
   const cancel = button('取消', close);
   const dismiss = button('✕', close, 'icon-btn');
@@ -334,8 +363,30 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
       }
     }
     record('image_gc', gc.checked);
+    record('title', title.value.trim());
     record('public_url', url.value.trim());
+    for (const [key, control] of ruleFields) {
+      if (validate && !control.checkValidity()) {
+        select(sections.indexOf(rules));
+        control.closest('details').open = true;
+        control.focus();
+        throw new Error('请填写 ' + control.min + ' 至 ' + control.max + ' 之间的整数。');
+      }
+      if (control.valueAsNumber !== v.rules[key]) {
+        if (!changed.rules) changed.rules = {};
+        changed.rules[key] = control.valueAsNumber;
+      }
+    }
     record('allday_time', time.value);
+    for (const [key, input] of presets) {
+      const durations = input.value.split(/[，,、；;\s]+/).filter(Boolean).map(Number);
+      if (validate && durations.some(n => !Number.isSafeInteger(n) || n < 1)) {
+        select(key === 'delivery_days' ? 3 : 2);
+        input.focus();
+        throw new Error('提醒和投递预设请填写正整数。');
+      }
+      record(key, [...new Set(durations)].sort((a, b) => a - b));
+    }
     record('timezone', tz.value.trim());
     record('image_base_url', base.value.trim());
     record('image_sources', sources.value.split(/\s+/).filter(Boolean));
@@ -362,7 +413,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   }
   function sync() {
     const patch = changes(false);
-    verify.hidden = !['new_profile', 'delivery', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
+    verify.hidden = !['rules', 'new_profile', 'delivery', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
     save.disabled = busy || !Object.keys(patch).length ||
       (!adding.hidden && provider.value === 's3' && !settings.s3_available);
     error.textContent = '';

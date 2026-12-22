@@ -2,7 +2,7 @@
 
 import re
 
-from .config import HUMAN, IMAGE_TOKEN_RE, MAX_CONTENT, MAX_TITLE, MAX_VERSIONS
+from .config import site, HUMAN, IMAGE_TOKEN_RE
 from .util import ApiError, is_drift, is_large_change, new_id, now
 
 
@@ -67,7 +67,7 @@ def snapshot(c, r, reason):
         (r["id"], r["title"], r["content"], now(), reason, r["editor"], r["editor_name"], r["rev"]))
     c.execute("DELETE FROM versions WHERE doc_id=? AND id NOT IN "
               "(SELECT id FROM versions WHERE doc_id=? ORDER BY id DESC LIMIT ?)",
-              (r["id"], r["id"], MAX_VERSIONS))
+              (r["id"], r["id"], site().rules.versions))
     return cur.lastrowid
 
 
@@ -77,8 +77,8 @@ def clean_title(t):
     if not isinstance(t, str):
         raise ApiError(400, "title 必须是字符串")
     t = t.replace("\r", "").replace("\n", " ")
-    if len(t) > MAX_TITLE:
-        raise ApiError(400, "标题过长（最多 %d 字）" % MAX_TITLE)
+    if len(t) > site().rules.title_chars:
+        raise ApiError(400, "标题过长（最多 %d 字）" % site().rules.title_chars)
     return t
 
 
@@ -88,8 +88,8 @@ def clean_content(t):
     if not isinstance(t, str):
         raise ApiError(400, "content 必须是字符串")
     t = t.replace("\r\n", "\n").replace("\r", "\n")
-    if len(t) > MAX_CONTENT:
-        raise ApiError(413, "内容过长（最多 %d 字符）" % MAX_CONTENT)
+    if len(t) > site().rules.content_chars:
+        raise ApiError(413, "内容过长（最多 %d 字符）" % site().rules.content_chars)
     return t
 
 

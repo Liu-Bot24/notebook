@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from .config import MAX_IMAGE_BYTES, IMAGE_URL_TTL
+from .policy import IMAGE_READ_BYTES
+from .config import site
 from .settings import origin
 
 
@@ -17,8 +18,8 @@ def base_url(value):
 
 
 def read_limited(stream):
-    body = stream.read(MAX_IMAGE_BYTES + 1)
-    if len(body) > MAX_IMAGE_BYTES:
+    body = stream.read(IMAGE_READ_BYTES + 1)
+    if len(body) > IMAGE_READ_BYTES:
         raise ValueError("图片超过大小限制")
     return body
 
@@ -133,7 +134,7 @@ class S3Storage:
     def download_url(self, key, locator):
         if self.cdn:
             return self.cdn + "/" + quote(self._args(key)["Key"])
-        return self.client.generate_presigned_url("get_object", Params=self._args(key), ExpiresIn=IMAGE_URL_TTL)
+        return self.client.generate_presigned_url("get_object", Params=self._args(key), ExpiresIn=site().rules.download_minutes * 60)
 
     def read(self, key, locator):
         try:

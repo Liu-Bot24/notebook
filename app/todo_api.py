@@ -10,7 +10,7 @@ import urllib.parse
 
 from .calendar_zone import timezone_lines
 from .config import site
-from .config import EXT_KEY_RE, HUMAN, MAX_BATCH, TID, TODO_LIVE, TRASH_TTL
+from .config import EXT_KEY_RE, HUMAN, TID, TODO_LIVE
 from .util import ApiError, id_list, now
 from .db import meta_get
 from . import state
@@ -61,7 +61,8 @@ def build_ics(rows):
     host = urllib.parse.urlsplit(site().public_url).hostname or "notebook"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//notebook//reminders//ZH", "CALSCALE:GREGORIAN",
              "METHOD:PUBLISH", "X-WR-CALNAME:提醒", "X-WR-TIMEZONE:" + site().timezone,
-             "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M"]
+             f"REFRESH-INTERVAL;VALUE=DURATION:PT{site().rules.calendar_refresh}M",
+             f"X-PUBLISHED-TTL:PT{site().rules.calendar_refresh}M"]
     lines.extend(timezone_lines(site_now().year))
     for r in rows:
         d = to_date(r["due_date"])
@@ -142,7 +143,7 @@ def r_todos_deleted(req, body):
     with state.STORE.tx() as db:
         todo_actor(req, db)
         rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").fetchall()
-        return {"items": [todo_public(r) for r in rows], "keep_days": TRASH_TTL // 86400}
+        return {"items": [todo_public(r) for r in rows], "keep_days": site().rules.trash_days}
 
 
 @route("POST", "/api/todos/deleted/purge")
@@ -163,7 +164,7 @@ def r_todos_purge(req, body):
 def r_todo_changes(req, body):
     try:
         since = int((req.query.get("since") or ["0"])[0])
-        limit = max(1, min(int((req.query.get("limit") or ["500"])[0]), 1000))
+        limit = max(1, min(int((req.query.get("limit") or [site().rules.changes_page])[0]), 1000))
     except ValueError:
         raise ApiError(400, "since 和 limit 必须是整数")
     with state.STORE.tx() as db:
@@ -191,8 +192,8 @@ def r_todo_due(req, body):
     if field not in ("remind", "due"):
         raise ApiError(400, "field 只能是 remind 或 due")
     start_ts, end_ts = frm.timestamp(), to.timestamp()
-    if end_ts <= start_ts or to - frm > datetime.timedelta(days=62):
-        raise ApiError(400, "时间窗口必须为正，且不超过 62 天")
+    if end_ts <= start_ts or to - frm > datetime.timedelta(days=site().rules.due_days):
+        raise ApiError(400, "时间窗口必须为正，且不超过 %d 天" % site().rules.due_days)
     entries = []
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -239,7 +240,7 @@ def r_todo_lookup(req, body):
 def r_todo_history_all(req, body):
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
     try:
-        limit = max(1, min(int(q("limit") or 100), 500))
+        limit = max(1, min(int(q("limit") or site().rules.history_page), 500))
         before = int(q("before_id")) if q("before_id") else None
     except ValueError:
         raise ApiError(400, "limit 和 before_id 必须是整数")
@@ -267,8 +268,8 @@ def r_todo_create(req, body):
     many = "items" in body
     if many:
         raw = body.get("items")
-        if not isinstance(raw, list) or not raw or len(raw) > MAX_BATCH:
-            raise ApiError(400, "items 必须是 1 到 200 条组成的数组")
+        if not isinstance(raw, list) or not raw or len(raw) > site().rules.batch_items:
+            raise ApiError(400, "items 必须是 1 到 %d 条组成的数组" % site().rules.batch_items)
     else:
         raw = [body]
     group = todo_group()
@@ -284,8 +285,8 @@ def r_todo_create(req, body):
 @todo_route("POST", "/batch")
 def r_todo_batch(req, body):
     ops = body.get("ops")
-    if not isinstance(ops, list) or not ops or len(ops) > MAX_BATCH:
-        raise ApiError(400, "ops 必须是 1 到 200 个操作组成的数组")
+    if not isinstance(ops, list) or not ops or len(ops) > site().rules.batch_items:
+        raise ApiError(400, "ops 必须是 1 到 %d 个操作组成的数组" % site().rules.batch_items)
     group = todo_group()
     results = []
     with state.STORE.tx() as db:
@@ -408,7 +409,7 @@ def r_calendar_feed(req, body, token):
         if not cur or not hmac.compare_digest(cur, token):
             raise ApiError(404, "订阅地址无效或已重置")
         rows = db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND archived_at IS NULL AND due_date IS NOT NULL "
-                          "AND (done_at IS NULL OR done_at > ?) ORDER BY due_date, due_time", (now() - 60 * 86400,)).fetchall()
+                          "AND (done_at IS NULL OR done_at > ?) ORDER BY due_date, due_time", (now() - site().rules.calendar_days * 86400,)).fetchall()
     req.send_bytes(200, build_ics(rows).encode("utf-8"), "text/calendar; charset=utf-8",
                    [("Cache-Control", "no-store, private"), ("Content-Disposition", 'inline; filename="reminders.ics"')])
 
@@ -427,7 +428,7 @@ def r_todo_get(req, body, tid):
 def r_todo_history(req, body, tid):
     with state.STORE.tx() as db:
         todo_actor(req, db)
-        rows = db.execute("SELECT * FROM todo_history WHERE todo_id=? ORDER BY id DESC LIMIT 100", (tid,)).fetchall()
+        rows = db.execute("SELECT * FROM todo_history WHERE todo_id=? ORDER BY id DESC LIMIT ?", (tid, site().rules.history_page)).fetchall()
         return {"items": [history_public(e) for e in rows]}
 
 

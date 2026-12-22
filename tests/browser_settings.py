@@ -95,7 +95,7 @@ def main():
                 snap("settings-dark")
                 for size in (1280, 390, 320):
                     page.set_viewport_size({"width":size, "height":780})
-                    for section in ("图片存储", "CDN 与图源", "提醒时间", "站点与来源"):
+                    for section in ("图片存储", "CDN 与图源", "提醒时间", "站点与来源", "使用规则"):
                         click(section)
                         for sel in ("nav",".pref-content",".pref-actions"):
                             assert dialog.locator(sel).evaluate("el=>el.scrollWidth<=el.clientWidth+1"), (size,section,sel)
@@ -104,6 +104,8 @@ def main():
                 print("PASS owner menu, no secrets, all tabs at desktop and 390/320px")
                 click("提醒时间")
                 dialog.locator("input[type=time]").fill("08:15")
+                dialog.get_by_label("定时事项提前提醒").fill("8, 31")
+                dialog.get_by_label("全天事项提前提醒").fill("2, 9")
                 click("保存设置")
                 expect(dialog).not_to_be_visible()
                 page.reload()
@@ -191,6 +193,20 @@ def main():
                 click("保存设置")
                 expect(dialog).not_to_be_visible()
                 assert "测试来源" in me.call("GET","/api/me")[1]["source_labels"].values()
+                open_settings()
+                click("使用规则")
+                dialog.get_by_label("单张上传上限").fill("13")
+                dialog.get_by_label("当前登录密码").fill(PASS)
+                with page.expect_navigation():
+                    click("保存设置")
+                assert me.call("GET", "/api/me")[1]["rules"]["image_mib"] == 13
+                page.locator(".tabs button").filter(has_text="提醒").click()
+                page.locator(".todo-opt-btn").click()
+                page.get_by_role("button", name="明天", exact=True).click()
+                expect(page.locator(".sched select[aria-label=提醒]")).to_contain_text("9 天")
+                page.locator(".sched input[type=time]").fill("13:00")
+                expect(page.locator(".sched select[aria-label=提醒]")).to_contain_text("31 分钟")
+                print("PASS rules, custom reminder presets and real controls after reload")
                 assert not errors, errors
                 print("PASS time save + reload, protected CDN edit, storage switch, new Qiniu profile, labels")
             finally:

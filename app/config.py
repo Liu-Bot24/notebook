@@ -9,6 +9,7 @@ import json
 import os
 import re
 
+from . import policy
 from .settings import labels, load_settings, origin
 
 load_settings()
@@ -47,22 +48,15 @@ if not all(re.fullmatch("[A-Za-z0-9-]+", h.strip()) for h in CLIENT_IP_HEADER.sp
 SOURCE_LABELS = labels(os.getenv("NOTEBOOK_SOURCE_LABELS", "{}"))
 COOKIE_NAME = "__Host-nb_session" if COOKIE_SECURE else "nb_session"
 
-SESSION_TTL = 180 * 86400
-SESSION_RENEW_AFTER = 86400
-SHARE_TTL = 30 * 60
-MAX_VERSIONS = 30
-TRASH_TTL = 30 * 86400
-BACKUP_KEEP = 7
-MAX_BODY = 8 * 1024 * 1024
-MAX_CONTENT = 2 * 1024 * 1024
-MAX_TITLE = 300
-MAX_IMAGE_BYTES = 20 * 1024 * 1024
-IMAGE_URL_TTL = 2 * 3600
+SESSION_RENEW_AFTER = int(os.getenv("NOTEBOOK_SESSION_RENEW_SECONDS", "86400"))
+MAINTENANCE_SECONDS = int(os.getenv("NOTEBOOK_MAINTENANCE_SECONDS", "3600"))
+if MAINTENANCE_SECONDS < 1:
+    raise ValueError("维护间隔必须是正数")
+MAX_BODY = int(os.getenv("NOTEBOOK_REQUEST_MIB", "8")) * 1024 * 1024
 PAD_ID = "pad"
 TODO_SCOPE = "todos"  # pseudo doc id that grants a connection access to the to-do list
-MAX_TODO_TEXT = 500
 HUMAN = "human"
-HUMAN_NAME = "我"
+HUMAN_NAME = os.getenv("NOTEBOOK_OWNER_NAME", "我")
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 IMAGE_TYPES = {
     "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
@@ -93,11 +87,6 @@ def timezone_for(name):
 ALLDAY_TIME = os.getenv("NOTEBOOK_ALLDAY_TIME", "09:00")
 if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", ALLDAY_TIME):
     raise ValueError("NOTEBOOK_ALLDAY_TIME 应为 HH:MM")
-MAX_TODO_NOTES = 5000
-MAX_SOURCE_TEXT = 2000
-MAX_ALERT = 28 * 1440
-MAX_BATCH = 200
-HISTORY_TTL = 180 * 86400
 TODO_SNAP = ("text", "notes", "due_date", "due_time", "rrule", "alert_minutes", "source", "source_text",
              "needs_review", "review_note", "external_ids", "done_at", "archived_at", "deleted_at", "series_id")
 PUBLIC_NAME = {"text": "title"}
@@ -111,6 +100,11 @@ SYSTEM_ACTOR = ("system", "日期整理")
 @dataclass(frozen=True)
 class Site:
     """One consistent view for a request, including settings changed through the UI."""
+    title: str = os.getenv("NOTEBOOK_TITLE", "快捷记事本")
+    timed_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_TIMED_ALERTS", "[5,15,30,60,120,1440]")))
+    day_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DAY_ALERTS", "[1,2,7]")))
+    delivery_days: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DELIVERY_DAYS", "[1,7,30]")))
+    rules: policy.Policy = policy.apply(policy.DEFAULTS, json.loads(os.getenv("NOTEBOOK_RULES", "{}")))
     public_url: str = PUBLIC_URL
     timezone: str = TZ_NAME
     zone: datetime.tzinfo = timezone_for(TZ_NAME)

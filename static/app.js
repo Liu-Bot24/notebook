@@ -126,10 +126,10 @@
       ], { onClose: () => resolve(done) });
     });
   }
-  function promptBox(title, initial, okLabel) {
+  function promptBox(title, initial, okLabel, max = App.rules.folder_chars) {
     return new Promise((resolve) => {
       let value = null;
-      const input = h('input', { type: 'text', value: initial || '', maxlength: '80' });
+      const input = h('input', { type: 'text', value: initial || '', maxlength: max });
       const ok = () => { if (input.value.trim()) { value = input.value.trim(); m.close(); } };
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
       const m = modal(title, input, [
@@ -374,7 +374,7 @@
   }
 
   async function uploadImage(file) {
-    if (file.size > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB');
+    if (file.size > App.rules.image_mib * 1024 * 1024) throw new Error('图片不能超过 ' + App.rules.image_mib + ' MiB');
     const t = await api('POST', '/api/images/upload-token', { mime: file.type, size: file.size });
     let res;
     try {
@@ -437,7 +437,7 @@
       this.dirty = true; this.seq++;
       this.status('编辑中…');
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.save(), 700);
+      this.timer = setTimeout(() => this.save(), App.rules.save_ms);
     }
     body() {
       const b = { content: this.rich.getText(), base_rev: this.rev };
@@ -537,7 +537,7 @@
       try { await api('POST', '/api/login', { username: user.value.trim(), password: pass.value }); start(); }
       catch (e2) { err.textContent = e2.message; btn.disabled = false; }
     } },
-    h('h1', { text: '快捷记事本' }), h('p', { text: '登录后半年内免登录，除非主动退出。' }),
+    h('h1', { text: document.title }), h('p', { text: '登录后 ' + document.body.dataset.sessionDays + ' 天内免登录，除非主动退出。' }),
     h('label', { text: '账号' }), user, h('label', { text: '密码' }), pass, btn, err);
     app.append(h('div', { class: 'login' }, form));
     setTimeout(() => user.focus());
@@ -545,8 +545,13 @@
 
   function applySite(me) {
     App.imagesEnabled = !!me.images;
-    App.timezone = me.timezone || 'Asia/Shanghai';
-    App.alldayTime = me.allday_time || '09:00';
+    document.title = me.title;
+    App.rules = me.rules;
+    App.timedAlerts = me.timed_alerts;
+    App.dayAlerts = me.day_alerts;
+    App.deliveryDays = me.delivery_days;
+    App.timezone = me.timezone;
+    App.alldayTime = me.allday_time;
     formatter = new Intl.DateTimeFormat('en-GB', { timeZone: App.timezone, hourCycle: 'h23',
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     App.imageSources = new Set((me.image_sources || []).map(s => new URL(s).origin));
@@ -556,10 +561,11 @@
   function openSettings() {
     window.openNotebookSettings({ h, api, toast, applied: async (values, patch) => {
       applySite({ ...values, images: values.storage !== 'disabled' });
+      scheduleRefresh();
       etags.clear();
       // An open page retains its Content-Security-Policy. Reload only when needed
       // and never throw away a draft just because a setting changed.
-      const refresh = ['storage', 'new_profile', 'delivery', 'image_sources', 'image_base_url', 'domains'].some(k => k in patch);
+      const refresh = ['title', 'rules', 'storage', 'new_profile', 'delivery', 'image_sources', 'image_base_url', 'domains'].some(k => k in patch);
       const draft = (App.ctl && (App.ctl.dirty || App.ctl.saving || App.ctl.rich.pending() || App.ctl.conflictDoc))
         || $('.todo-input')?.value || $('.todo-opts:not([hidden])') || $('.search')?.value;
       if (refresh && !draft) {
@@ -578,6 +584,7 @@
       App.todoOpen = me.todo_open || 0;
       App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
     } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
+    scheduleRefresh();
     renderShell();
   }
 
@@ -602,7 +609,7 @@
       { label: '退出登录', danger: true, action: logout },
     ]));
     const top = h('div', { class: 'topbar' },
-      h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), h('span', { text: '快捷记事本' })),
+      h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), h('span', { text: document.title })),
       tabs, h('div', { class: 'spacer' }),
       moreBtn);
     const main = h('div', { class: 'main', id: 'main' });
@@ -797,7 +804,7 @@
       '-',
       { label: '删除文件夹', danger: true, action: async () => {
         const n = descendants(f.id).reduce((s, id) => s + App.tree.notes.filter((x) => x.folder_id === id).length, 0);
-        const ok = await confirmBox('删除文件夹', '删除「' + f.name + '」及其子文件夹。' + (n ? '里面的 ' + n + ' 份笔记会移到「最近删除」，30 天内可以恢复。' : '里面没有笔记。'), '删除', true);
+        const ok = await confirmBox('删除文件夹', '删除「' + f.name + '」及其子文件夹。' + (n ? '里面的 ' + n + ' 份笔记会移到「最近删除」，' + App.rules.trash_days + ' 天内可以恢复。' : '里面没有笔记。'), '删除', true);
         if (!ok) return;
         try {
           await api('DELETE', '/api/folders/' + f.id);
@@ -873,7 +880,7 @@
     for (const n of items) list.append(noteItem(n, isTrash));
     const body = h('div', { class: 'pane-body' });
     if (!items.length) {
-      body.append(h('div', { class: 'empty', text: isTrash ? '没有已删除的笔记。删除的笔记会在这里保留 30 天。'
+      body.append(h('div', { class: 'empty', text: isTrash ? '没有已删除的笔记。删除的笔记会在这里保留 ' + App.rules.trash_days + ' 天。'
         : App.search ? '没有找到相关内容。' : '这里还没有笔记。\n点右上角「新建」开始写。' }));
     } else body.append(list);
     pane.append(body);
@@ -1007,7 +1014,7 @@
     }
     const status = h('div', { class: 'status' });
     const conflict = h('div', { class: 'conflict', hidden: true });
-    const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: '300' });
+    const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: App.rules.title_chars });
     const richEl = h('div');
     const rich = new Rich(richEl, { placeholder: '正文…可以直接粘贴图片' });
     title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); richEl.focus(); } });
@@ -1077,7 +1084,7 @@
   }
 
   async function trashNotes(ids) {
-    const ok = await confirmBox('删除笔记', '把 ' + ids.length + ' 份笔记移到「最近删除」？30 天内可以恢复。', '删除', true);
+    const ok = await confirmBox('删除笔记', '把 ' + ids.length + ' 份笔记移到「最近删除」？' + App.rules.trash_days + ' 天内可以恢复。', '删除', true);
     if (!ok) return;
     try {
       if (App.ctl && ids.includes(App.ctl.id)) { await App.ctl.flush(); App.ctl = null; App.noteId = null; store.set('noteId', null); renderEditorPane(); setPane('list'); }
@@ -1128,11 +1135,13 @@
     ['FREQ=WEEKLY;INTERVAL=1', '每周'], ['FREQ=WEEKLY;INTERVAL=2', '每两周'], ['FREQ=MONTHLY;INTERVAL=1', '每月'],
     ['FREQ=YEARLY;INTERVAL=1', '每年'], ['custom', '自定义…'],
   ];
-  const ALERTS_TIMED = [[null, '不提醒'], [0, '到时提醒'], [5, '提前 5 分钟'], [15, '提前 15 分钟'], [30, '提前 30 分钟'],
-    [60, '提前 1 小时'], [120, '提前 2 小时'], [1440, '提前 1 天']];
+  function timedAlerts() {
+    return [[null, '不提醒'], [0, '到时提醒'], ...App.timedAlerts.map(n => [n, '提前 ' +
+      (n % 1440 === 0 ? (n / 1440) + ' 天' : n % 60 === 0 ? (n / 60) + ' 小时' : n + ' 分钟')])];
+  }
   function dayAlerts() {
     const t = App.alldayTime;
-    return [[null, '不提醒'], [0, '当天 ' + t + ' 提醒'], [1440, '前一天 ' + t], [2880, '前两天 ' + t], [10080, '前一周 ' + t]];
+    return [[null, '不提醒'], [0, '当天 ' + t + ' 提醒'], ...App.dayAlerts.map(n => [n * 1440, '提前 ' + n + ' 天 ' + t])];
   }
   function dayDiff(dateStr) {
     return (Date.parse(dateStr) - Date.parse(dayOf(siteParts()))) / 86400000;
@@ -1150,7 +1159,7 @@
   function dueLabel(t) { return t.due_date ? dateLabel(t.due_date) + (t.due_time ? ' ' + t.due_time : '') : ''; }
   function alertLabel(t) {
     if (!t.due_date || t.alert_minutes == null) return '';
-    const list = t.due_time ? ALERTS_TIMED : dayAlerts();
+    const list = t.due_time ? timedAlerts() : dayAlerts();
     const hit = list.find(([v]) => v === t.alert_minutes);
     return hit ? hit[1] : '提前 ' + t.alert_minutes + ' 分钟';
   }
@@ -1186,8 +1195,8 @@
     };
     const fillAlert = (val) => {
       alert.textContent = '';
-      const list = tm.value ? ALERTS_TIMED : dayAlerts();
-      const opts = list.slice();
+      const list = tm.value ? timedAlerts() : dayAlerts();
+      const opts = list.filter(([x]) => x == null || x <= App.rules.max_alert);
       if (val != null && !opts.some(([x]) => x === val)) opts.push([val, '提前 ' + val + ' 分钟']);
       for (const [x, l] of opts) alert.append(h('option', { value: x == null ? '' : String(x), text: l }));
       alert.value = val == null ? '' : String(val);
@@ -1205,7 +1214,7 @@
     date.addEventListener('change', () => { if (date.value && alert.value === '' && !v._alertTouched) fillAlert(0); sync(); });
     tm.addEventListener('change', () => {
       const cur = alert.value === '' ? null : Number(alert.value);
-      const list = tm.value ? ALERTS_TIMED : dayAlerts();
+      const list = tm.value ? timedAlerts() : dayAlerts();
       fillAlert(cur === null || list.some(([x]) => x === cur) ? cur : 0); sync();
     });
     alert.addEventListener('change', () => { v._alertTouched = true; });
@@ -1246,7 +1255,7 @@
     main.textContent = '';
     App.ctl = null;
     Todo.data = null; Todo.sig = ''; Todo.editing = false;
-    const input = h('input', { class: 'todo-input', type: 'text', placeholder: '添加待办，回车保存', maxlength: '500', enterkeyhint: 'done' });
+    const input = h('input', { class: 'todo-input', type: 'text', placeholder: '添加待办，回车保存', maxlength: App.rules.todo_chars, enterkeyhint: 'done' });
     const sched = scheduleFields();
     const opts = h('div', { class: 'todo-opts', hidden: true }, sched.el);
     const optBtn = h('button', { class: 'btn todo-opt-btn', type: 'button', title: '日期、时间、重复', 'aria-label': '日期、时间、重复', text: '日期' });
@@ -1394,7 +1403,7 @@
   function editTodo(t, textEl) {
     if (Todo.editing) return;
     Todo.editing = true;
-    const inp = h('input', { class: 'todo-edit', type: 'text', value: t.title, maxlength: '500', enterkeyhint: 'done' });
+    const inp = h('input', { class: 'todo-edit', type: 'text', value: t.title, maxlength: App.rules.todo_chars, enterkeyhint: 'done' });
     textEl.replaceWith(inp);
     inp.focus();
     inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -1433,7 +1442,7 @@
     await loadTodos(true);
   }
   async function deleteTodo(id) {
-    try { await api('DELETE', '/api/todos/' + id); toast('已删除，30 天内可在「已归档 › 最近删除」恢复'); } catch (e) { toast(e.message, true); }
+    try { await api('DELETE', '/api/todos/' + id); toast('已删除，' + App.rules.trash_days + ' 天内可在「已归档 › 最近删除」恢复'); } catch (e) { toast(e.message, true); }
     await loadTodos(true);
   }
   async function archiveDoneTodos() {
@@ -1448,8 +1457,8 @@
     done_at: '完成', archived_at: '归档', deleted_at: '删除', series_id: '所属重复事项' };
 
   function openTodoEditor(t) {
-    const title = h('input', { type: 'text', value: t.title, maxlength: '500' });
-    const notes = h('textarea', { class: 'todo-notes-input', rows: '3', placeholder: '备注（可选）', maxlength: '5000', value: t.notes || '' });
+    const title = h('input', { type: 'text', value: t.title, maxlength: App.rules.todo_chars });
+    const notes = h('textarea', { class: 'todo-notes-input', rows: '3', placeholder: '备注（可选）', maxlength: App.rules.notes_chars, value: t.notes || '' });
     const sched = scheduleFields(t);
     const review = h('input', { type: 'checkbox' }); review.checked = !!t.needs_review;
     const src = [];
@@ -1581,7 +1590,7 @@
           '永久删除这里的 ' + r.items.length + ' 条待办和它们的修改记录，不能撤销。') }));
       }
       if (!r.items.length) {
-        body.append(h('div', { class: 'empty', text: tab === 'archived' ? '没有已归档的待办。' : '没有删除的待办。\n删除的待办在这里保留 30 天。' }));
+        body.append(h('div', { class: 'empty', text: tab === 'archived' ? '没有已归档的待办。' : '没有删除的待办。\n删除的待办在这里保留 ' + App.rules.trash_days + ' 天。' }));
         return;
       }
       body.append(h('ul', { class: 'todo-list arch' }, r.items.map((t) => h('li', { class: 'todo is-done' },
@@ -1793,7 +1802,7 @@
     const sel = h('select', {}, h('option', { value: '', text: '不指定（都由我批准）' }),
       (AG.list || []).map((a) => h('option', { value: a.id, text: a.name + ' @' + a.handle })));
     sel.value = d.approver || '';
-    const ta = h('textarea', { class: 'todo-notes-input', rows: '7', maxlength: '4000', placeholder: '写下审批 Agent 要遵守的准则：哪些可以替你批准，哪些必须留给你。' });
+    const ta = h('textarea', { class: 'todo-notes-input', rows: '7', maxlength: App.rules.policy_chars, placeholder: '写下审批 Agent 要遵守的准则：哪些可以替你批准，哪些必须留给你。' });
     ta.value = d.policy || '';
     const m = modal('代为审批', h('div', { class: 'todo-form' },
       h('div', { class: 'hint', text: '可以指定一个 Agent 替你处理待批准的投递和长期授权申请。它只能按下面的准则决定，每个决定都要写明依据；你在发送记录和授权列表里都能看到，也可以随时撤销。发给它自己的投递仍由你批准。' }),
@@ -1830,8 +1839,8 @@
     const more = h('button', { class: 'icon-btn', text: '⋯', title: 'Agent 设置' });
     more.addEventListener('click', () => menu(more, [
       { label: '接收模式…', action: () => openIntake(a) },
-      { label: '改名', action: async () => { const n = await promptBox('改名', a.name, '保存'); if (n) agPatch(a.id, { name: n }); } },
-      { label: '修改 handle', action: async () => { const n = await promptBox('修改 handle（别的 Agent 用 @handle 发给它）', a.handle, '保存'); if (n) agPatch(a.id, { handle: n }); } },
+      { label: '改名', action: async () => { const n = await promptBox('改名', a.name, '保存', App.rules.agent_chars); if (n) agPatch(a.id, { name: n }); } },
+      { label: '修改 handle', action: async () => { const n = await promptBox('修改 handle（别的 Agent 用 @handle 发给它）', a.handle, '保存', 24); if (n) agPatch(a.id, { handle: n }); } },
       '-',
       { label: '删除这个 Agent', danger: true, action: () => deleteAgent(a) },
     ]));
@@ -1941,7 +1950,7 @@
       h('button', { class: 'btn btn-primary', text: '保存', onclick: () => { m.close(); if (val !== a.intake) agPatch(a.id, { intake: val }); } })]);
   }
   async function deleteAgent(a) {
-    const ok = await confirmBox('删除 Agent', '删除「' + a.name + '」：它的所有连接立即断开，它发出的笔记全部撤回，它的记事本会在 30 天后彻底清除。不能撤销。', '删除', true);
+    const ok = await confirmBox('删除 Agent', '删除「' + a.name + '」：它的所有连接立即断开，它发出的笔记全部撤回，它的记事本会在 ' + App.rules.trash_days + ' 天后彻底清除。不能撤销。', '删除', true);
     if (!ok) return;
     try { await api('DELETE', '/api/agents/' + a.id); toast('已删除'); AG.sel = 'approvals'; store.set('agSel', 'approvals'); AG.noteId = null; renderAgView(); refreshAgents(false); }
     catch (e) { toast(e.message, true); }
@@ -1950,7 +1959,7 @@
     const sender = h('select', {}, h('option', { value: '*', text: '任何 Agent' }),
       (AG.list || []).filter((x) => x.id !== a.id).map((x) => h('option', { value: x.id, text: x.name + ' @' + x.handle })));
     const channel = h('input', { type: 'text', maxlength: '32', placeholder: '留空 = 全部用途' });
-    const note = h('input', { type: 'text', maxlength: '200', placeholder: '说明（可选）' });
+    const note = h('input', { type: 'text', maxlength: App.rules.message_chars, placeholder: '说明（可选）' });
     const m = modal('给「' + a.name + '」添加长期授权', h('div', { class: 'todo-form' },
       h('label', { text: '发送方' }), sender, h('label', { text: '用途（channel）' }), channel, h('label', { text: '说明' }), note,
       h('div', { class: 'hint', text: '之后这个发送方（用这个用途）发给「' + a.name + '」的笔记都会直接收下。' })), [
@@ -2023,7 +2032,7 @@
     let ctl = null;
     if (editable) {
       const conflict = h('div', { class: 'conflict', hidden: true });
-      const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: '300' });
+      const title = h('input', { class: 'title-input', type: 'text', placeholder: '标题', maxlength: App.rules.title_chars });
       const richEl = h('div');
       const rich = new Rich(richEl, { placeholder: '正文…可以直接粘贴图片' });
       title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); richEl.focus(); } });
@@ -2044,7 +2053,7 @@
       ...(ctl ? [{ label: '历史', action: () => openHistory(ctl) }] : []),
       '-',
       { label: '删除笔记', danger: true, action: async () => {
-        if (!await confirmBox('删除笔记', '把这篇笔记移到「' + shortName(d.owner) + '」记事本的最近删除？30 天内可以恢复。', '删除', true)) return;
+        if (!await confirmBox('删除笔记', '把这篇笔记移到「' + shortName(d.owner) + '」记事本的最近删除？' + App.rules.trash_days + ' 天内可以恢复。', '删除', true)) return;
         if (ctl) await ctl.flush();
         agNoteAct('/api/notes/trash', [d.id], '已移到最近删除');
       } },
@@ -2142,8 +2151,8 @@
     const boxes = others.map((a) => ({ a, cb: h('input', { type: 'checkbox' }) }));
     const all = h('input', { type: 'checkbox' });
     const mode = h('select', {}, h('option', { value: 'deliver', text: '投递到收件箱（提醒它去读）' }), h('option', { value: 'visible', text: '只共享（放进它的共享笔记，不提醒）' }));
-    const exp = h('select', {}, [['', '长期有效'], ['1', '1 天'], ['7', '7 天'], ['30', '30 天']].map(([v, t]) => h('option', { value: v, text: t })));
-    const msg = h('textarea', { class: 'todo-notes-input', rows: '2', maxlength: '500', placeholder: '附言（可选）' });
+    const exp = h('select', {}, [['', '长期有效'], ...App.deliveryDays.map(n => [String(n), n + ' 天'])].map(([v, t]) => h('option', { value: v, text: t })));
+    const msg = h('textarea', { class: 'todo-notes-input', rows: '2', maxlength: App.rules.message_chars, placeholder: '附言（可选）' });
     all.addEventListener('change', () => {
       if (all.checked) mode.value = 'visible';
       mode.disabled = all.checked;
@@ -2248,7 +2257,7 @@
           h('ul', {}, c.docs.map((d) => h('li', { text: d.title })))));
       }
       body.append(h('div', { class: 'sec-title', style: { marginTop: '18px' }, text: '尚未使用的分享码（' + shares.shares.length + '）' }));
-      if (!shares.shares.length) body.append(h('div', { class: 'hint', text: '没有。分享码 30 分钟后自动失效。' }));
+      if (!shares.shares.length) body.append(h('div', { class: 'hint', text: '没有。分享码 ' + App.rules.share_minutes + ' 分钟后自动失效。' }));
       for (const s of shares.shares) {
         body.append(h('div', { class: 'conn' },
           h('div', { class: 'row' }, h('span', { class: 'nm', text: s.titles.join('、') || (s.notebook_only ? '新 Agent（只有专属记事本）' : '（内容已删除）') }),
@@ -2316,19 +2325,24 @@
   }
 
   // ------------------------------------------------------------ global events
-  setInterval(() => {
-    if (document.visibilityState !== 'visible') return;
-    if (App.ctl) App.ctl.poll();
-    else if (App.view === 'todos') loadTodos(false);
-  }, 6000);
-  setInterval(() => {
-    if (document.visibilityState === 'visible' && App.view === 'notes' && !App.dragNote && !App.dragFolder && !App.select && $('#list-pane')) refreshTree();
-  }, 30000);
-  setInterval(async () => {
-    if (document.visibilityState !== 'visible' || !$('.tabs')) return;
-    if (App.view === 'agents') { if (!document.querySelector('.overlay, .menu')) refreshAgents(false); return; }
-    try { const me = await api('GET', '/api/me'); setAgentBadge((me.approvals || 0) + (me.inbox_unread || 0)); } catch (e) { /* offline */ }
-  }, 20000);
+  const refreshTimers = [];
+  function scheduleRefresh() {
+    refreshTimers.splice(0).forEach(clearInterval);
+    const repeat = (fn, seconds) => refreshTimers.push(setInterval(fn, seconds * 1000));
+    repeat(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (App.ctl) App.ctl.poll();
+      else if (App.view === 'todos') loadTodos(false);
+    }, App.rules.poll_seconds);
+    repeat(() => {
+      if (document.visibilityState === 'visible' && App.view === 'notes' && !App.dragNote && !App.dragFolder && !App.select && $('#list-pane')) refreshTree();
+    }, App.rules.tree_seconds);
+    repeat(async () => {
+      if (document.visibilityState !== 'visible' || !$('.tabs')) return;
+      if (App.view === 'agents') { if (!document.querySelector('.overlay, .menu')) refreshAgents(false); return; }
+      try { const me = await api('GET', '/api/me'); setAgentBadge((me.approvals || 0) + (me.inbox_unread || 0)); } catch (e) { /* offline */ }
+    }, App.rules.badge_seconds);
+  }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { if (App.ctl) App.ctl.flushBeacon(); }
     else if (App.ctl) { App.ctl.poll(); if (App.view === 'notes') refreshTree(); }

@@ -3,6 +3,7 @@
 import glob
 import gzip
 import hashlib
+import html
 import json
 import mimetypes
 import os
@@ -14,7 +15,7 @@ from http.server import BaseHTTPRequestHandler
 
 from .settings import client_ip
 from .config import site, snapshot
-from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, SESSION_TTL, STATIC_DIR
+from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, STATIC_DIR
 from .util import ApiError, log, now, sha256_hex
 from .agents import create_agent
 from . import state
@@ -194,9 +195,9 @@ class Handler(BaseHTTPRequestHandler):
             s = db.execute("SELECT * FROM sessions WHERE token_hash=?", (h,)).fetchone()
             if not s or s["expires_at"] < t:
                 return None
-            if t - s["last_seen"] > SESSION_RENEW_AFTER:
-                db.execute("UPDATE sessions SET last_seen=?, expires_at=? WHERE token_hash=?", (t, t + SESSION_TTL, h))
-                self.extra_headers.append(("Set-Cookie", self.cookie_header(token, SESSION_TTL)))
+            if t - s["last_seen"] > min(SESSION_RENEW_AFTER, site().rules.session_days * 43200):
+                db.execute("UPDATE sessions SET last_seen=?, expires_at=? WHERE token_hash=?", (t, t + site().rules.session_days * 86400, h))
+                self.extra_headers.append(("Set-Cookie", self.cookie_header(token, site().rules.session_days * 86400)))
         return {"hash": h}
 
     def cookie_header(self, token, max_age):
@@ -241,7 +242,13 @@ class Handler(BaseHTTPRequestHandler):
                 ctype += "; charset=utf-8"
             with open(full, "rb") as fh:
                 body = fh.read()
-            cache = "public, max-age=31536000, immutable" if self.query.get("v") else "no-cache"
+            if rel == "manifest.webmanifest":
+                manifest = json.loads(body)
+                manifest.update(name=site().title, short_name=site().title)
+                body = json.dumps(manifest, ensure_ascii=False).encode()
+                cache = "no-store"
+            else:
+                cache = "public, max-age=31536000, immutable" if self.query.get("v") else "no-cache"
             self.send_bytes(200, body, ctype, [("Cache-Control", cache)])
             return
         if path == "/healthz":
@@ -257,6 +264,8 @@ class Handler(BaseHTTPRequestHandler):
                "style-src 'self' 'unsafe-inline'; "
                "script-src 'self'; connect-src 'self' " + site().storage.upload_origin + "; "
                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        self.send_bytes(200, state.INDEX_HTML, "text/html; charset=utf-8", [
+        page = state.INDEX_HTML.replace(b"__SESSION_DAYS__", str(site().rules.session_days).encode())
+        page = page.replace(b"__SITE_TITLE__", html.escape(site().title).encode())
+        self.send_bytes(200, page, "text/html; charset=utf-8", [
             ("Cache-Control", "no-store"), ("Content-Security-Policy", csp),
             ("X-Frame-Options", "DENY"), ("X-Robots-Tag", "noindex, nofollow")])

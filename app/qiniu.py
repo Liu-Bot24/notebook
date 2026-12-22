@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import IMAGE_URL_TTL, MAX_IMAGE_BYTES, QINIU_FILE, QINIU_REGION, QINIU_UPLOAD
+from .config import site, QINIU_FILE, QINIU_REGION, QINIU_UPLOAD
 from .external import base_url, read_limited
 from .util import b64u, load_json_file, now
 
@@ -31,19 +31,23 @@ class Qiniu:
         self.download_base = base_url(cfg["download_base"]) if cfg.get("download_base") else ""
         self.rs_host = cfg.get("rs_host", "rs.qiniuapi.com")
 
-    def upload_token(self, key, expires=900):
+    def upload_token(self, key, expires=None):
+        if expires is None:
+            expires = site().rules.upload_minutes * 60
         policy = {
             "scope": "%s:%s" % (self.bucket, key),
             "deadline": int(now()) + expires,
             "insertOnly": 1,
-            "fsizeLimit": MAX_IMAGE_BYTES,
+            "fsizeLimit": site().rules.image_mib * 1024 * 1024,
             "mimeLimit": "image/*",
         }
         enc = b64u(json.dumps(policy, separators=(",", ":")).encode("utf-8"))
         sign = b64u(hmac.new(self.sk, enc.encode("ascii"), hashlib.sha1).digest())
         return "%s:%s:%s" % (self.ak, sign, enc)
 
-    def download_url(self, key, locator="", expires=IMAGE_URL_TTL):
+    def download_url(self, key, locator="", expires=None):
+        if expires is None:
+            expires = site().rules.download_minutes * 60
         if self.download_base:
             deadline = int(now()) + expires
             base = "%s/%s?e=%d" % (self.download_base, urllib.parse.quote(key), deadline)
