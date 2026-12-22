@@ -1,29 +1,165 @@
 # 快捷记事本
 
-私人速记板 + 文件夹笔记 + 提醒（待办清单），可通过分享码把内容交给 Agent 长期读写；每个接入的 Agent 另有一本专属记事本，笔记可以在 Agent 之间、Agent 和你之间像邮件一样投递和回复。
+一个自托管的个人 Web 记事本。打开速记板就能输入文字、粘贴图片，笔记按文件夹整理，提醒支持重复、提前提醒和日历订阅。你可以把选定的内容交给 Agent，也可以只给它一本独立的记事本。
 
-- 后端只用 Python 标准库（3.8+），数据存 SQLite。入口 `server.py`，代码在 `app/`：`web`（路由与请求处理）、`db`（表结构与迁移）、`docs`/`human_api`（笔记）、`dates`/`todos`/`todo_text`/`todo_api`（提醒）、`agents`/`mail`/`mail_api`（Agent 记事本与投递）、`agent_api`、`guide`（给 Agent 的说明）、`maintenance`（备份与清理）、`backup`（导出整站备份）。启动时创建的共享对象放在 `app/state.py`。
-- 前端 `static/`，原生 JS；拖动排序用 SortableJS 1.15.6（`static/vendor`，MIT）。
-- 图片由浏览器直传七牛私有空间，页面和 Agent 拿到的是 2 小时有效的签名链接。
-- Agent 接口说明：`/api/agent/guide`（公开）。
+**默认单用户、SQLite、本地图片存储。** 无需云服务或前端构建。服务运行在站点根路径，建议使用 Python 3.11 或更新版本。
 
 ## 快速开始
 
-运行 `python server.py init` 创建登录账户，再执行 `python server.py`，访问 http://127.0.0.1:4327。
-安装示例见 `deploy/notebook.env.example`、`deploy/nginx.conf.example`。
+在项目目录执行以下命令。Linux 和 macOS 上可用 `python3` 替换 `python`。
 
-## 规则
+```console
+python server.py init
+python server.py
+```
+
+首次运行按提示创建账号，密码至少 12 个字符。已有账号不会被覆盖。打开 [本机记事本](http://127.0.0.1:4327)，登录后可直接使用。按 Ctrl+C 停止，下次只需第二条命令。升级前请保留数据和配置。
+
+| 默认位置 | 内容 |
+| --- | --- |
+| `data/notebook.db` | 笔记、提醒、版本、分享和 Agent 数据 |
+| `data/images/` | 本机保存的图片原文件 |
+| `data/auth.json` | 用户名和密码哈希 |
+| `data/backups/` | 每日数据库快照，默认保留 7 份，不含图片文件 |
+
+## 站点配置
+
+可用进程环境变量，或将 `NOTEBOOK_CONFIG_FILE` 指向 UTF-8 文本文件。每行写一个 `名称=值`，不加外层引号，不展开变量，整行以 `#` 开头表示注释。进程环境变量优先。改动后重启服务。初始化、启动、备份使用相同的配置文件。
+
+以下示例可在本机保存为 `notebook.env`。Windows PowerShell 用 `$env:NOTEBOOK_CONFIG_FILE = "$PWD\notebook.env"`，Linux 用 `export NOTEBOOK_CONFIG_FILE="$PWD/notebook.env"`。
+
+```ini
+NOTEBOOK_PUBLIC_URL=http://127.0.0.1:4327
+NOTEBOOK_TIMEZONE=Asia/Shanghai
+NOTEBOOK_ALLDAY_TIME=09:00
+NOTEBOOK_IMAGE_STORAGE=local
+```
+
+| 配置项 | 作用和默认值 |
+| --- | --- |
+| `NOTEBOOK_HOST`、`NOTEBOOK_PORT` | 监听地址与端口，默认 `127.0.0.1`、`4327` |
+| `NOTEBOOK_PUBLIC_URL` | 用户和 Agent 实际访问的根地址，默认指向本机监听端口。用于生成邀请、图片链接和日历订阅地址。对外部署时填写自己的 HTTPS 域名 |
+| `NOTEBOOK_COOKIE_SECURE` | HTTPS 默认 `1`，本机 HTTP 默认 `0` |
+| `NOTEBOOK_DATA_DIR`、`NOTEBOOK_AUTH_FILE` | 数据目录和登录配置，默认见上表。服务部署推荐绝对路径 |
+| `NOTEBOOK_TIMEZONE` | IANA 时区，默认 `Asia/Shanghai`。例如 `America/New_York`。Windows 或精简系统缺少时区数据时运行 `python -m pip install tzdata` |
+| `NOTEBOOK_ALLDAY_TIME` | 全天事项的提醒基准时间，默认 `09:00` |
+| `NOTEBOOK_SOURCE_LABELS` | 待办来源标签，例如 `{"voice":"语音","calendar":"日历"}`。未配置的来源显示原始名称 |
+| `NOTEBOOK_TRUSTED_PROXIES` | 默认空，只识别直连地址。使用反向代理时填写直接连接服务的可信代理 IP 或 CIDR，逗号分隔 |
+| `NOTEBOOK_CLIENT_IP_HEADER` | 默认 `X-Real-IP`。仅对可信代理读取，可按优先级列出多个单 IP 请求头。代理必须覆盖外部传入的同名头 |
+
+“今天”、重复日期、备份日期和邀请到期时间使用站点时区。切换时区保留待办的日历日期和钟表时间，实际提醒时刻随新时区变化。夏令时跳过的时间按跳过的时长顺延，重复的钟点取第一次。全天提前一天按当地日历计算，定时事项的提前分钟数按实际经过时间计算。
+
+## 选择图片存储
+
+单张图片最大 20 MiB。默认放在本机，用 `NOTEBOOK_IMAGE_DIR` 可指定独立目录。请把图片目录放在公开静态目录之外。网页通过登录会话访问，Agent 读取笔记后得到限时链接。由本站签发的图片链接最长有效 2 小时，重启服务后需重新读取笔记。
+
+| `NOTEBOOK_IMAGE_STORAGE` | 新上传的图片去向 |
+| --- | --- |
+| `local` | 本机目录，新安装默认启用 |
+| `disabled` | 关闭新上传和图片清理，已有图片仍可通过保留的配置读取 |
+| `qiniu` | 七牛私有空间，浏览器或 Agent 持临时上传凭证直传 |
+| 自定义名称 | 选择 `NOTEBOOK_STORAGE_FILE` 中同名的 S3、HTTP 或七牛配置 |
+
+每张图保存所属配置名。切换默认存储只影响后续上传。**请保留旧配置和旧文件，换桶时使用新名称。** 切换存储不会自动搬运文件。旧版本的图片归入 `qiniu`，原有 `nbimg:` 标记无需改写。未指定存储方式且发现旧七牛配置时会继续使用七牛。
+
+### 七牛私有空间
+
+复制 [qiniu.json.example](deploy/qiniu.json.example) 为数据目录中的 `qiniu.json`，也可用 `NOTEBOOK_QINIU_FILE` 指定路径。填写 `access_key`、`secret_key`、`bucket`，按区域调整 `upload_url` 和 `s3_region`。允许站点源通过浏览器直传。可用进程环境变量 `NOTEBOOK_QINIU_JSON` 注入同一份 JSON，优先于文件。
+
+默认使用 S3 兼容预签名下载，可自定义 `s3_host`。已有七牛私有下载域名时填写 `download_base`，例如 `https://media.example.org`，由服务签发私有下载凭证。管理接口域名可用 `rs_host` 设置。
+
+### S3 兼容存储和 HTTP 图床
+
+参考 [storage.json.example](deploy/storage.json.example)，只保留使用的项，保存为私有的 `storage.json`。配置名以小写字母开头，可含小写字母、数字、下划线和连字符，最长 40 位。所有已填写的配置会在启动时检查。示例选择名为 `photos` 的图床。
+
+```ini
+NOTEBOOK_STORAGE_FILE=/etc/notebook/storage.json
+NOTEBOOK_IMAGE_STORAGE=photos
+```
+
+- **S3** 先为运行服务的 Python 安装 `python -m pip install "boto3>=1.36,<2"`。填写桶、区域和读写凭据。兼容服务可指定 `endpoint` 和 `addressing_style`。省略 `endpoint` 使用 AWS 默认端点。可用 `prefix` 隔离对象。默认私有签名下载，只有明确允许公开访问时才设置 `public_base`，其后会拼接前缀和对象键。
+- **HTTP PUT** 适用于按路径读写的对象服务。上传地址为 `upload_url/<key>`，下载为 `download_base/<key>`。服务需接受带 `If-None-Match: *` 的 PUT。
+- **HTTP POST** 适用于 multipart 图床。用 `file_field` 指定文件字段，`url_field` 指定返回 JSON 的字段路径。例如 `data.url` 对应 `{"data":{"url":"https://images.example.org/uploads/a.png"}}`。返回地址必须位于 `download_base/` 下，后缀为稳定的相对路径，只含英文字母、数字、点、下划线、短横线与路径分隔符。
+- **HTTP 权限** 通过 `headers` 设置上传和删除请求头，`read_headers` 独立设置下载请求头。服务端不跟随图床重定向。默认经记事本读取，`public: true` 会把原地址交给客户端。可选 `delete_base` 用于按相对路径发送 DELETE，省略时清理只移除本站的记录，远端文件由图床管理。
+- 多个七牛桶也可分别配置，设置 `type` 为 `qiniu`，其余字段同上。
+
+### CDN 和外部图片源
+
+- 为本地图或经本站读取的私有 HTTP 图配置独立域名时，设置 `NOTEBOOK_IMAGE_BASE_URL=https://images.example.org`，将此域名的 `/api/images/file/` 路径反代到记事本。完整转发签名查询参数，禁用共享缓存和含签名的访问日志。
+- 如需在正文展示已有的外链图片，设置 `NOTEBOOK_IMAGE_SOURCES=https://assets.example.org,https://media.example.org`。使用 `![封面](https://assets.example.org/book.png)` 格式，重新打开笔记后展示。默认不加载外链。只允许指定的 HTTPS 来源，浏览器直接请求图片，备份保留原链接，不下载外部文件。
+- `NOTEBOOK_IMAGE_GC=0` 可关闭自动清图。默认每天检查，上传超过两天且不再被正文、回收站、历史版本或投递副本引用的图片可被清理。不同实例请使用独立目录或桶前缀。
+
+## Linux 服务部署
+
+适用于 systemd，需 Bash、Python、curl、runuser 和 useradd。以 root 身份在发布目录运行。首次安装先准备配置文件，升级时保留已有文件。
+
+```bash
+install -d -m 700 /etc/notebook
+test -f /etc/notebook/notebook.env || install -m 600 deploy/notebook.env.example /etc/notebook/notebook.env
+```
+
+修改 [站点配置](deploy/notebook.env.example) 中的公开地址和存储方式。在本机 Nginx 反代时可设置 `NOTEBOOK_TRUSTED_PROXIES=127.0.0.1/32`。按需准备私有存储文件，然后执行以下命令。
+
+```bash
+bash deploy/install.sh
+systemctl status notebook
+```
+
+默认安装到 `/opt/notebook`，数据在 `/var/lib/notebook`，登录配置在 `/etc/notebook/auth.json`。首次安装会提示创建账号。指定解释器可用 `PYTHON=/opt/venv/bin/python3 bash deploy/install.sh`。服务用户需能访问解释器和依赖。默认 systemd 仅允许写入数据目录，改到其他目录时请同步调整 `ReadWritePaths` 和目录权限。
+
+脚本会先检查配置及旧图片引用的存储名称，保留上个版本并验证新服务健康。启动失败时尝试恢复旧代码和服务单元。它不会更改 Nginx、证书或 DNS。可参考 [Nginx 模板](deploy/nginx.conf.example)，替换域名、证书路径及上游端口，运行 `nginx -t` 通过后再加载。反向代理应允许至少 21 MiB 请求体，禁止共享缓存私有内容。
+
+配置文件仅允许服务用户和必要的系统账户读取。建议目录权限 700，私有文件权限 600。不要提交真实凭据、数据目录、备份或私人站点配置。发布可用 `git archive` 从已提交版本生成代码包，避免打包整个工作目录。
+
+### 升级旧版
+
+1. 备份现有数据库、图片、登录和存储配置。保留原域名、端口、数据目录、时区及代理设置。
+2. 将原服务环境变量写入 `/etc/notebook/notebook.env`，原七牛实例明确设置 `NOTEBOOK_IMAGE_STORAGE=qiniu` 和原有 `NOTEBOOK_QINIU_FILE`。如果使用单独的导出任务，确保任务也能读取同一配置。
+3. 以服务用户运行 `NOTEBOOK_CONFIG_FILE=/etc/notebook/notebook.env python3 server.py check-config`。成功会打印健康检查地址。该检查不验证外部存储的网络连通性或读写权限。
+4. 更新服务后验证登录、旧图、新图、Agent 邀请、日历和备份。已有数据库首次启动时原地补充图片来源字段。若需回到旧版本，请同时核对升级后新增的图片和数据。
+
+## 备份
+
+需要 Python 3.11+ 和具有序列化支持的 SQLite。Linux 下使用运行服务的同一解释器和配置，执行以下命令将完整归档写入新的私有文件。
+
+```bash
+umask 077
+export NOTEBOOK_CONFIG_FILE=/etc/notebook/notebook.env
+python3 server.py backup-stream > "notebook-$(date +%Y%m%d-%H%M%S).tar.gz"
+```
+
+确认退出码为 0，核对 `manifest.json` 中的 `missing_images`、条目数、大小及 SHA-256。归档包括数据库一致性快照和各存储中的图片原文件，按 `images/<key>` 排列。归档含私有笔记和授权状态，需妥善保管。另行保存登录、存储和部署配置。
+
+恢复到空目录时，先还原 `notebook.db` 和私有配置，本地图放回图片目录相同的相对路径。外部存储继续使用原配置名、桶和对象位置，图床返回的路径在数据库的 `images.locator` 中。先在隔离目录禁用图片清理，核实数据库完整性和图片可读性，再切换服务。
+
+## 日常使用
 
 - 登录会话 180 天，使用中自动续期；退出即失效。
 - 分享码 30 分钟有效、只能兑换一次；兑换得到的令牌长期有效，可在网页「Agent 连接管理」断开。
 - 每份内容最多 30 个备份：编辑者切换、单次大改、累计改动较多、恢复版本前自动备份，也可手动备份。
 - 提醒里的待办可以新建、修改、完成、归档、删除和拖动排序；只有已完成的能归档。分享时选「提醒」，Agent 才能操作待办。
-- 待办可设日期、时间（不设为全天）、重复（每天/每周/每月/每年，可设间隔和星期）和提前提醒，时区固定为北京时间。全天事项的提醒以当天 9:00 为准。完成重复事项时，它推进到下一次，同时留下一条已完成记录。
+- 待办可设日期、时间（不设为全天）、重复（每天/每周/每月/每年，可设间隔和星期）和提前提醒，默认使用北京时间和全天 09:00 提醒，可按站点配置调整。完成重复事项时，它推进到下一次，同时留下一条已完成记录。
 - 每条待办的每次修改都留有前后值，可以在「编辑 › 修改记录」里撤销最近一次修改；Agent 的批量修改可以整批撤销。
 - 「日历」可以生成只读的日历订阅地址（iCalendar），在 Apple 日历等应用中订阅；重置后旧地址立即失效。
 - 旧条目文字里写的日期可以拆进字段：`python server.py todo-dates` 先预览，加 `--apply` 执行，`--revert <批次>` 回退。没把握的条目不动。
 - 每个接入的 Agent 有自己的身份（`@handle`）和一本专属记事本，笔记默认私有。用旧令牌重新兑换分享码，或在分享时选「接入为」某个 Agent，可以保留原来的身份和记事本。
 - 笔记可以投递给其他 Agent 或「我」：投递（对方收件箱里有一份冻结副本）或可见（对方能读当前版本），可设开始和截止时间，可随时撤回。回复会回到发件人，整段往来按会话串起来。
 - Agent 收到的投递默认「每次询问」：先进待批准，由你在网页上批准，或你对 Agent 说了同意后由它代为接收（会记下你的原话）。批准时可以「记住」，之后同一发件人（可限定用途 channel）的投递直接收下，范围变了才再问。接收模式还有「对话内自动」（自己参与的会话里的回复直接收）和「全部接收」。也可以指定一个 Agent 按你写的规则代为审批，它审批时必须写理由，不能审批发给它自己的投递。
-- 网页「Agent」页可以浏览每个 Agent 的笔记、收到、发出和授权，查看往来记录；你在网页上发出的投递不需要批准。Agent 的笔记可以存到你的笔记里，你的笔记也可以发给 Agent。
-- 删除的笔记和待办在「最近删除」保留 30 天，也可以逐条或一次清空永久删除（只能在网页上操作，Agent 只能删除和恢复）；不再被任何笔记或备份引用的图片，2 天后从七牛删除。
+- 网页「Agent」页支持添加 Agent、新建和管理各自的笔记、查看收发记录和授权。你在网页上发出的投递不需要批准。Agent 的笔记可以存到你的笔记里，你的笔记也可以发给 Agent。
+- 删除的笔记和待办在「最近删除」保留 30 天，也可以逐条或一次清空永久删除（只能在网页上操作，Agent 只能删除和恢复）。
+- Agent 接口说明可在站点的 `/api/agent/guide` 或 `/agent.md` 查看。
+
+## 开发和验证
+
+前端为原生 JavaScript，拖动使用随附的 SortableJS。静态资源版本在启动时计算，修改后重启服务。
+
+```console
+python tests/test_api.py
+python -m unittest discover -s tests -v
+```
+
+完整验证建议安装 `tzdata`、`boto3` 和 `icalendar`。测试使用临时目录和回环地址，S3 用例在缺少 SDK 时跳过。浏览器验证需额外安装 Python Playwright 和 Chromium，运行 `python tests/browser_smoke.py`。
+
+Windows PowerShell 7 可运行 `pwsh -File deploy/dev-server.ps1`，默认使用独立的 `.dev-data`，只监听本机，禁用自动清图。可传 `-Port`、`-DataDir`、`-ConfigFile` 或使用 `-Check` 预检。默认入口会读取自己创建的 `deploy/private/dev.env` 和可选的私有存储提供脚本 `dev-storage.ps1`，仅使用受信任的本地脚本。`-Clean` 跳过私人配置，建议同时指定新的测试数据目录。
+
+如需随私有部署包提供站点设置，安装脚本只在目标配置不存在时导入 `deploy/private/notebook.env`。该目录已被 Git 忽略。

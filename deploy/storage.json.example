@@ -1,0 +1,32 @@
+{
+  "photos": {
+    "type": "http",
+    "method": "POST",
+    "upload_url": "https://upload.example.org/api/images",
+    "file_field": "file",
+    "url_field": "data.url",
+    "headers": {},
+    "download_base": "https://images.example.org/uploads",
+    "read_headers": {},
+    "public": false
+  },
+  "objects": {
+    "type": "http",
+    "method": "PUT",
+    "upload_url": "https://store.example.org/images",
+    "download_base": "https://store.example.org/images",
+    "delete_base": "https://store.example.org/images",
+    "headers": {},
+    "read_headers": {}
+  },
+  "archive": {
+    "type": "s3",
+    "bucket": "",
+    "region": "us-east-1",
+    "endpoint": "https://s3.example.org",
+    "addressing_style": "path",
+    "prefix": "notebook",
+    "access_key": "",
+    "secret_key": ""
+  }
+}

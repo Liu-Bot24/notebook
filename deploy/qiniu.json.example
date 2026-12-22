@@ -1,0 +1,8 @@
+{
+  "access_key": "",
+  "secret_key": "",
+  "bucket": "",
+  "upload_url": "https://upload-z0.qiniup.com",
+  "s3_region": "cn-east-1",
+  "download_base": ""
+}
