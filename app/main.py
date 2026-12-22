@@ -90,6 +90,11 @@ class NotebookServer(ThreadingHTTPServer):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "install-paths":
+        if not os.getenv("NOTEBOOK_DATA_DIR"):
+            sys.exit("服务配置文件需要指定 NOTEBOOK_DATA_DIR")
+        print(DATA_DIR, os.getenv("NOTEBOOK_IMAGE_DIR") or os.path.join(DATA_DIR, "images"), AUTH_FILE, sep="\n")
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         return init_account()
     if len(sys.argv) > 1 and sys.argv[1] == "check-config":

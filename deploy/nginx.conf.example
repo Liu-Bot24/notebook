@@ -1,4 +1,5 @@
-# Replace notes.example.org and both certificate paths. Match the service port.
+# Replace the public domain, certificate paths and upstream for this instance.
+upstream notebook_backend { server 127.0.0.1:4327; }
 server {
     listen 80;
     server_name notes.example.org;
@@ -17,7 +18,13 @@ server {
     access_log off;
 
     location / {
-        proxy_pass http://127.0.0.1:4327;
+        # Let the authenticated upload handler enforce the configured size.
+        location ^~ /api/images/content/ {
+            proxy_pass http://notebook_backend;
+            client_max_body_size 64m;
+            proxy_request_buffering off;
+        }
+        proxy_pass http://notebook_backend;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
