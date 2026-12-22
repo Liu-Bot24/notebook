@@ -6,7 +6,7 @@ import time
 import traceback
 
 from .config import BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
-from .util import bj_time, log, now
+from .util import site_time, log, now
 from . import state
 from .docs import image_keys_in, purge_docs
 from .todos import todo_purge
@@ -26,7 +26,7 @@ def maintenance_once(store):
                                   (t - TRASH_TTL,)).fetchall())
         db.execute("DELETE FROM todo_history WHERE at < ?", (t - HISTORY_TTL,))
         last = db.execute("SELECT v FROM meta WHERE k='last_backup_day'").fetchone()
-    day = bj_time(t, "%Y%m%d")
+    day = site_time(t, "%Y%m%d")
     if not last or last["v"] != day:
         backup_dir = os.path.join(DATA_DIR, "backups")
         os.makedirs(backup_dir, exist_ok=True)

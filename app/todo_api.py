@@ -8,12 +8,13 @@ import secrets
 import time
 import urllib.parse
 
-from .config import ALLDAY_REMIND, BJ, EXT_KEY_RE, HUMAN, MAX_BATCH, PUBLIC_URL, TID, TODO_LIVE, TRASH_TTL, TZ_NAME
+from .calendar_zone import timezone_lines
+from .config import ALLDAY_REMIND, SITE_TZ, EXT_KEY_RE, HUMAN, MAX_BATCH, PUBLIC_URL, TID, TODO_LIVE, TRASH_TTL, TZ_NAME
 from .util import ApiError, id_list, now
 from .db import meta_get
 from . import state
 from .web import route
-from .dates import bj_now, due_instant, iso_bj, occurrences, parse_rrule, remind_instant, to_date, to_instant
+from .dates import site_now, due_instant, iso_site, occurrences, parse_rrule, remind_instant, to_date, to_instant
 from .todos import (
     ext_ids, history_public, next_seq, todo_actor, todo_counts, todo_create_values,
     todo_delete, todo_get, todo_group, todo_insert, todo_public, todo_purge, todo_restore,
@@ -59,9 +60,8 @@ def build_ics(rows):
     host = urllib.parse.urlsplit(PUBLIC_URL).hostname or "notebook"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//notebook//reminders//ZH", "CALSCALE:GREGORIAN",
              "METHOD:PUBLISH", "X-WR-CALNAME:提醒", "X-WR-TIMEZONE:" + TZ_NAME,
-             "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M",
-             "BEGIN:VTIMEZONE", "TZID:" + TZ_NAME, "BEGIN:STANDARD", "DTSTART:19700101T000000",
-             "TZOFFSETFROM:+0800", "TZOFFSETTO:+0800", "TZNAME:CST", "END:STANDARD", "END:VTIMEZONE"]
+             "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M"]
+    lines.extend(timezone_lines(site_now().year))
     for r in rows:
         d = to_date(r["due_date"])
         done = r["done_at"] is not None
@@ -82,7 +82,7 @@ def build_ics(rows):
                 rr += ";BYDAY=" + ",".join(rule["byday"])
             if rule["until"]:
                 if r["due_time"]:  # RFC 5545: with a TZID start, UNTIL is a UTC date-time
-                    end = datetime.datetime.combine(rule["until"], datetime.time(23, 59, 59), BJ)
+                    end = datetime.datetime.combine(rule["until"], datetime.time(23, 59, 59), SITE_TZ)
                     rr += ";UNTIL=" + end.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 else:
                     rr += ";UNTIL=" + rule["until"].strftime("%Y%m%d")
@@ -122,8 +122,8 @@ def r_todos(req, body):
         done_rows = db.execute("SELECT * FROM todos WHERE %s AND done_at IS NOT NULL ORDER BY done_at DESC" % TODO_LIVE).fetchall()
         if (req.query.get("sort") or [""])[0] == "due":
             open_rows.sort(key=lambda r: (r["due_date"] is None, r["due_date"] or "", r["due_time"] or "", r["position"]))
-        n = bj_now()
-        out = {"items": [todo_public(r, n) for r in open_rows + done_rows], "timezone": TZ_NAME, "now": iso_bj(n)}
+        n = site_now()
+        out = {"items": [todo_public(r, n) for r in open_rows + done_rows], "timezone": TZ_NAME, "now": iso_site(n)}
         out.update(todo_counts(db))
         return out
 
@@ -175,21 +175,22 @@ def r_todo_changes(req, body):
         more = len(rows) > limit
         rows = rows[:limit]
         cursor = rows[-1]["seq"] if rows else max(since, int(meta_get(db, "todo_seq") or 0))
-        n = bj_now()
+        n = site_now()
         return {"items": [todo_public(r, n) for r in rows], "cursor": cursor, "has_more": more,
-                "timezone": TZ_NAME, "now": iso_bj(n)}
+                "timezone": TZ_NAME, "now": iso_site(n)}
 
 
 @todo_route("GET", "/due")
 def r_todo_due(req, body):
-    n = bj_now()
+    n = site_now()
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
     frm = to_instant(q("from"), "from") if q("from") else n
     to = to_instant(q("to"), "to") if q("to") else frm + datetime.timedelta(days=1)
     field = q("field") or "remind"
     if field not in ("remind", "due"):
         raise ApiError(400, "field 只能是 remind 或 due")
-    if to <= frm or to - frm > datetime.timedelta(days=62):
+    start_ts, end_ts = frm.timestamp(), to.timestamp()
+    if end_ts <= start_ts or to - frm > datetime.timedelta(days=62):
         raise ApiError(400, "时间窗口必须为正，且不超过 62 天")
     entries = []
     with state.STORE.tx() as db:
@@ -209,16 +210,16 @@ def r_todo_due(req, body):
                 due = due_instant(d, r["due_time"])
                 rem = remind_instant(d, r["due_time"], r["alert_minutes"])
                 inst = rem if field == "remind" else due
-                if inst >= to:
+                if inst.timestamp() >= end_ts:
                     break
-                if inst < frm:
+                if inst.timestamp() < start_ts:
                     continue
                 item = item or todo_public(r, n)
                 entries.append({"key": "%s@%s" % (r["id"], d.isoformat()), "todo_id": r["id"],
-                                "occurrence_date": d.isoformat(), "due_at": iso_bj(due), "remind_at": iso_bj(rem),
+                                "occurrence_date": d.isoformat(), "due_at": iso_site(due), "remind_at": iso_site(rem),
                                 "all_day": not r["due_time"], "title": r["text"], "item": item})
-    entries.sort(key=lambda e: e["remind_at" if field == "remind" else "due_at"])
-    return {"items": entries, "from": iso_bj(frm), "to": iso_bj(to), "field": field, "timezone": TZ_NAME}
+    entries.sort(key=lambda e: datetime.datetime.fromisoformat(e["remind_at" if field == "remind" else "due_at"]))
+    return {"items": entries, "from": iso_site(frm), "to": iso_site(to), "field": field, "timezone": TZ_NAME}
 
 
 @todo_route("GET", "/lookup")

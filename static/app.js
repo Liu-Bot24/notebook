@@ -27,14 +27,23 @@
     set(k, v) { try { localStorage.setItem('nb.' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
   };
   const pad2 = (n) => String(n).padStart(2, '0');
+  // Project instants into the site calendar. UTC date arithmetic below works on
+  // civil dates, so a 23- or 25-hour day still advances by exactly one date.
+  let formatter;
+  function siteParts(ms = Date.now()) {
+    return Object.fromEntries(formatter.formatToParts(ms).map(p => [p.type, p.value]));
+  }
+  function dayOf(p) { return p.year + '-' + p.month + '-' + p.day; }
+  function shiftedDay(day, amount) {
+    return new Date(Date.parse(day + 'T00:00:00Z') + amount * 86400000).toISOString().slice(0, 10);
+  }
   function fmtTime(ts) {
-    const d = new Date(ts * 1000), n = new Date();
-    const hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    if (d.toDateString() === n.toDateString()) return hm;
-    const y = new Date(n); y.setDate(n.getDate() - 1);
-    if (d.toDateString() === y.toDateString()) return '昨天 ' + hm;
-    if (d.getFullYear() === n.getFullYear()) return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
-    return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+    const d = siteParts(ts * 1000), n = siteParts();
+    const hm = d.hour + ':' + d.minute;
+    if (dayOf(d) === dayOf(n)) return hm;
+    if (dayOf(d) === shiftedDay(dayOf(n), -1)) return '昨天 ' + hm;
+    if (d.year === n.year) return Number(d.month) + '月' + Number(d.day) + '日 ' + hm;
+    return d.year + '/' + Number(d.month) + '/' + Number(d.day) + ' ' + hm;
   }
   function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
@@ -522,6 +531,10 @@
     try {
       const me = await api('GET', '/api/me');
       App.imagesEnabled = !!me.images;
+      App.timezone = me.timezone || 'Asia/Shanghai';
+      App.alldayTime = me.allday_time || '09:00';
+      formatter = new Intl.DateTimeFormat('en-GB', { timeZone: App.timezone, hourCycle: 'h23',
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
       App.sourceLabels = new Map(Object.entries(me.source_labels || {}));
       App.todoOpen = me.todo_open || 0;
       App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
@@ -1076,13 +1089,12 @@
   ];
   const ALERTS_TIMED = [[null, '不提醒'], [0, '到时提醒'], [5, '提前 5 分钟'], [15, '提前 15 分钟'], [30, '提前 30 分钟'],
     [60, '提前 1 小时'], [120, '提前 2 小时'], [1440, '提前 1 天']];
-  const ALERTS_DAY = [[null, '不提醒'], [0, '当天 9:00 提醒'], [1440, '前一天 9:00'], [2880, '前两天 9:00'], [10080, '前一周 9:00']];
-
-  function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function dayAlerts() {
+    const t = App.alldayTime;
+    return [[null, '不提醒'], [0, '当天 ' + t + ' 提醒'], [1440, '前一天 ' + t], [2880, '前两天 ' + t], [10080, '前一周 ' + t]];
+  }
   function dayDiff(dateStr) {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const n = new Date();
-    return Math.round((new Date(y, m - 1, d) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
+    return (Date.parse(dateStr) - Date.parse(dayOf(siteParts()))) / 86400000;
   }
   function dateLabel(dateStr) {
     const [y, m, d] = dateStr.split('-').map(Number);
@@ -1091,13 +1103,13 @@
     if (diff === 1) return '明天';
     if (diff === 2) return '后天';
     if (diff === -1) return '昨天';
-    if (diff > 2 && diff < 7) return '周' + WD[new Date(y, m - 1, d).getDay()];
-    return (y === new Date().getFullYear() ? '' : y + '年') + m + '月' + d + '日';
+    if (diff > 2 && diff < 7) return '周' + WD[new Date(dateStr).getUTCDay()];
+    return (y === Number(siteParts().year) ? '' : y + '年') + m + '月' + d + '日';
   }
   function dueLabel(t) { return t.due_date ? dateLabel(t.due_date) + (t.due_time ? ' ' + t.due_time : '') : ''; }
   function alertLabel(t) {
     if (!t.due_date || t.alert_minutes == null) return '';
-    const list = t.due_time ? ALERTS_TIMED : ALERTS_DAY;
+    const list = t.due_time ? ALERTS_TIMED : dayAlerts();
     const hit = list.find(([v]) => v === t.alert_minutes);
     return hit ? hit[1] : '提前 ' + t.alert_minutes + ' 分钟';
   }
@@ -1133,7 +1145,7 @@
     };
     const fillAlert = (val) => {
       alert.textContent = '';
-      const list = tm.value ? ALERTS_TIMED : ALERTS_DAY;
+      const list = tm.value ? ALERTS_TIMED : dayAlerts();
       const opts = list.slice();
       if (val != null && !opts.some(([x]) => x === val)) opts.push([val, '提前 ' + val + ' 分钟']);
       for (const [x, l] of opts) alert.append(h('option', { value: x == null ? '' : String(x), text: l }));
@@ -1147,18 +1159,18 @@
       clear.hidden = !has;
     };
     const clear = h('button', { class: 'icon-btn', type: 'button', text: '清除', onclick: () => { date.value = ''; tm.value = ''; fillRepeat(null); fillAlert(null); sync(); } });
-    const quick = (off) => h('button', { class: 'btn chip-btn', type: 'button', text: off === 0 ? '今天' : '明天', onclick: () => setDate(ymd(new Date(Date.now() + off * 86400000))) });
+    const quick = (off) => h('button', { class: 'btn chip-btn', type: 'button', text: off === 0 ? '今天' : '明天', onclick: () => setDate(shiftedDay(dayOf(siteParts()), off)) });
     const setDate = (s) => { const was = !!date.value; date.value = s; if (!was) fillAlert(0); sync(); };
     date.addEventListener('change', () => { if (date.value && alert.value === '' && !v._alertTouched) fillAlert(0); sync(); });
     tm.addEventListener('change', () => {
       const cur = alert.value === '' ? null : Number(alert.value);
-      const list = tm.value ? ALERTS_TIMED : ALERTS_DAY;
+      const list = tm.value ? ALERTS_TIMED : dayAlerts();
       fillAlert(cur === null || list.some(([x]) => x === cur) ? cur : 0); sync();
     });
     alert.addEventListener('change', () => { v._alertTouched = true; });
     rep.addEventListener('change', () => {
       if (rep.value === 'custom' && date.value) {
-        const wd = new Date(date.value + 'T00:00').getDay();
+        const wd = new Date(date.value).getUTCDay();
         days.forEach((d, i) => { d.firstChild.checked = i === wd; });
       }
       sync();
@@ -1166,7 +1178,7 @@
     unit.addEventListener('change', sync);
     fillRepeat(v.rrule); fillAlert(v.alert_minutes);
     const el = h('div', { class: 'sched' },
-      h('div', { class: 'sched-row' }, quick(0), quick(1), date, tm, clear),
+      h('div', { class: 'sched-row' }, quick(0), quick(1), date, tm, clear, h('small', { class: 'muted', text: App.timezone })),
       h('div', { class: 'sched-row' }, h('span', { class: 'sched-lab', text: '重复' }), rep, h('span', { class: 'sched-lab', text: '提醒' }), alert),
       cust);
     sync();

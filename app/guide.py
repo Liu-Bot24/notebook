@@ -1,7 +1,7 @@
 """Texts for agents: the share message and the API guide."""
 
-from .config import MAX_TODO_NOTES, MAX_TODO_TEXT, PUBLIC_URL, TODO_SCOPE
-from .util import bj_time
+from .config import ALLDAY_TIME, TZ_NAME, MAX_TODO_NOTES, MAX_TODO_TEXT, PUBLIC_URL, TODO_SCOPE
+from .util import site_time
 from .agents import MAX_RECIPIENTS, MAX_SENDS_PER_DAY
 
 
@@ -47,7 +47,7 @@ def share_text(code, expires_at, docs):
     return (
         "【快捷记事本 · Agent 接入邀请】\n" + intro +
         "分享码：%(code)s\n"
-        "（北京时间 %(exp)s 前有效，只能兑换一次）\n\n"
+        "（%(tz)s %(exp)s 前有效，只能兑换一次）\n\n"
         "请这样接入：\n"
         "1. 用分享码换取长期访问令牌（把 agent_name 换成你的名字，例如 Claude Code、Codex）：\n"
         "   curl -sS -X POST %(u)s/api/agent/connect -H 'Content-Type: application/json' "
@@ -61,7 +61,7 @@ def share_text(code, expires_at, docs):
         + ("另外，接入后你会有一个专属记事本，可以记任何内容，也可以和其他 Agent 或我互相投递笔记；" if docs else "") +
         "别人发给你的内容默认要先经我批准才能读取。" + ("用法见接口说明第 4 节。" if docs else "") +
         "如果你以前接入过，请在第 1 步的请求里带上旧令牌（Authorization: Bearer <旧 token>），这样会沿用原来的记事本。\n"
-    ) % {"u": u, "n": len(docs), "items": items, "code": code, "exp": bj_time(expires_at, "%m-%d %H:%M"),
+    ) % {"u": u, "tz": TZ_NAME, "n": len(docs), "items": items, "code": code, "exp": site_time(expires_at, "%m-%d %H:%M"),
          "usage": usage, "notes": notes}
 
 
@@ -107,7 +107,7 @@ POST %(u)s/api/agent/connect
 
 分享内容里有「提醒」（id 为 `todos`）时，可以操作用户的待办清单。没有分享提醒的连接调用这些接口会得到 403；`GET /api/agent/me` 的 `todos` 字段说明本连接是否可以访问。
 
-时区固定为 Asia/Shanghai（UTC+8，无夏令时）。`created_at`、`updated_at`、`done_at` 等是 Unix 秒；`due_at`、`remind_at` 是带 `+08:00` 的 ISO 8601。
+本站时区为 %(tz)s。`created_at`、`updated_at`、`done_at` 等是 Unix 秒；`due_at`、`remind_at` 是带时区偏移的 ISO 8601。
 
 ### 3.1 字段
 
@@ -119,7 +119,7 @@ POST %(u)s/api/agent/connect
 | `due_date` | 日期 `YYYY-MM-DD`；`null` 表示没有日期 |
 | `due_time` | 时间 `HH:MM`（24 小时制）；`null` 且有日期 = 全天 |
 | `all_day`、`due_at` | 只读：是否全天；到期时刻（全天事项为当天 00:00） |
-| `alert_minutes` | 提前多少分钟提醒；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 09:00 为基准（`0` = 当天 9 点，`1440` = 前一天 9 点）。新设日期时不传这个字段，默认 `0` |
+| `alert_minutes` | 提前多少分钟提醒；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 %(allday)s 为基准（`1440` = 前一天同一时间）。新设日期时不传这个字段，默认 `0` |
 | `remind_at` | 只读：提醒时刻（由上面几项算出；不提醒为 `null`） |
 | `rrule` | 重复规则，RRULE 子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n[;BYDAY=MO,WE][;UNTIL=YYYYMMDD]`，BYDAY 只用于每周。也可以写成 `repeat: {"freq": "weekly", "interval": 2, "byday": ["MO"], "until": "2027-06-30"}`，或直接写 `"monthly"`。需要先有日期 |
 | `repeat`、`repeat_label` | 只读：解析后的规则，和中文描述（如「每2周的周一」） |
@@ -284,5 +284,5 @@ POST /api/agent/grants/request {"to": "@b", "channel": "daily-sync", "purpose": 
 ## 7. 错误
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容（投递等待批准时带 `pending: true`），404 不存在或已删除（没有分享给你的也是 404），409 版本冲突，410 原笔记已被作者删除，413 内容过长，429 请求过多。
-""" % {"u": u, "max_todo": MAX_TODO_TEXT, "max_notes": MAX_TODO_NOTES, "max_rc": MAX_RECIPIENTS,
+""" % {"u": u, "tz": TZ_NAME, "allday": ALLDAY_TIME, "max_todo": MAX_TODO_TEXT, "max_notes": MAX_TODO_NOTES, "max_rc": MAX_RECIPIENTS,
        "max_sends": MAX_SENDS_PER_DAY}

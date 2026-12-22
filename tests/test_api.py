@@ -77,6 +77,20 @@ def check(cond, msg):
     print("  ok -", msg)
 
 
+def start_server(env, log):
+    # A Windows venv may spawn an interpreter behind a launcher. Closing stdin
+    # shuts down the actual test interpreter before releasing the temp directory.
+    code = """import os, runpy, sys, threading
+def watch():
+    sys.stdin.buffer.read()
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+runpy.run_path('server.py', run_name='__main__')
+"""
+    return subprocess.Popen([sys.executable, "-B", "-c", code], cwd=ROOT, env=env,
+                            stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="nbtest #-")
     with open(os.path.join(tmp, "auth.json"), "w", encoding="utf-8") as fh:
@@ -86,8 +100,7 @@ def main():
                NOTEBOOK_PUBLIC_URL="http://127.0.0.1:%d" % port,
                NOTEBOOK_QINIU_JSON=json.dumps({"access_key": "AKtest", "secret_key": "SKtest", "bucket": "b-test"}))
     logf = open(os.path.join(tmp, "server.log"), "w+b")
-    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env,
-                            stdout=logf, stderr=subprocess.STDOUT)
+    proc = start_server(env, logf)
     base = "http://127.0.0.1:%d" % port
     try:
         for _ in range(50):
@@ -107,7 +120,7 @@ def main():
         backup(tmp, env)
         print("ALL PASSED")
     finally:
-        proc.terminate()
+        proc.stdin.close()
         proc.wait(timeout=5)
         logf.seek(0)
         out = logf.read().decode(errors="replace")
@@ -376,7 +389,7 @@ def structured(base, tmp, env):
     import sqlite3
     me = Client(base)
     me.call("POST", "/api/login", {"username": "tester", "password": PASS})
-    today = dates.bj_now().date()
+    today = dates.site_now().date()
     tomorrow = today + dt.timedelta(days=1)
 
     def T(d):

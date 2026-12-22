@@ -18,7 +18,8 @@ import time
 import urllib.error
 import urllib.request
 
-from .config import DATA_DIR
+from .config import DATA_DIR, TZ_NAME
+from .util import site_time
 from .storage import Storage
 from .external import object_path
 
@@ -77,6 +78,8 @@ def backup_stream(out):
         object_path(key)
         storage.get(profile)
     manifest = {"format": 1, "created_at": int(t),
+                "timezone": TZ_NAME, "created_local": site_time(t, "%Y-%m-%d %H:%M:%S"),
+                # Retain this format-1 field for existing archive consumers.
                 "created_bj": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + 8 * 3600)),
                 "database": {"file": "notebook.db", "bytes": len(db), "sha256": hashlib.sha256(db).hexdigest(), "rows": rows},
                 "images": [], "missing_images": []}

@@ -1,5 +1,6 @@
 """Errors, time, ids, passwords and change metrics."""
 
+import datetime
 import base64
 import hashlib
 import hmac
@@ -9,7 +10,7 @@ import secrets
 import time
 import uuid
 
-from .config import BJ_OFFSET
+from .config import SITE_TZ
 
 
 log = logging.getLogger("notebook")
@@ -35,8 +36,8 @@ def new_id():
     return uuid.uuid4().hex[:16]
 
 
-def bj_time(ts, fmt="%Y-%m-%d %H:%M"):
-    return time.strftime(fmt, time.gmtime(ts + BJ_OFFSET))
+def site_time(ts, fmt="%Y-%m-%d %H:%M"):
+    return datetime.datetime.fromtimestamp(ts, SITE_TZ).strftime(fmt)
 
 
 def b64u(data):

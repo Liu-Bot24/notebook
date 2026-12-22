@@ -6,7 +6,7 @@ import secrets
 
 from .config import (
     AUTH_FILE, CODE_ALPHABET, HUMAN, HUMAN_NAME, MAX_VERSIONS, PAD_ID,
-    PUBLIC_URL, SOURCE_LABELS, SESSION_TTL, SHARE_TTL, TODO_ITEM, TODO_SCOPE, TRASH_TTL)
+    PUBLIC_URL, ALLDAY_TIME, TZ_NAME, SOURCE_LABELS, SESSION_TTL, SHARE_TTL, TODO_ITEM, TODO_SCOPE, TRASH_TTL)
 from .util import ApiError, id_list, load_json_file, log, new_id, now, sha256_hex, verify_password
 from .agents import ME
 from . import state
@@ -60,7 +60,8 @@ def r_me(req, body):
         n = db.execute("SELECT COUNT(*) AS n FROM todos WHERE deleted_at IS NULL AND done_at IS NULL").fetchone()["n"]
         approvals = pending_rows(db, count=True) + len(grant_requests(db))
         unread = inbox_rows(db, ME, "unread", count=True)
-    return {"ok": True, "public_url": PUBLIC_URL, "source_labels": SOURCE_LABELS, "images": state.STORAGE.writer is not None, "todo_open": n,
+    return {"ok": True, "public_url": PUBLIC_URL, "source_labels": SOURCE_LABELS,
+            "timezone": TZ_NAME, "allday_time": ALLDAY_TIME, "images": state.STORAGE.writer is not None, "todo_open": n,
             "approvals": approvals, "inbox_unread": unread}
 
 

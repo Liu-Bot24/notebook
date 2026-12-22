@@ -9,13 +9,13 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-from .config import AUTH_FILE, BJ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
+from .config import AUTH_FILE, SITE_TZ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
 from .util import hash_password, load_json_file, log
 from .db import Store
 from . import state
 from .storage import Storage
 from .web import Handler, compute_static_version
-from .dates import bj_now
+from .dates import site_now
 from .todo_text import parse_date_text
 from .todos import todo_group, todo_revert, todo_set
 from .maintenance import maintenance_loop
@@ -36,11 +36,11 @@ def cli_todo_dates(store, args):
             print(json.dumps({k: x[k] for k in ("id", "ok", "status", "error") if k in x}, ensure_ascii=False))
         return 0
     apply = "--apply" in args
-    group = "migrate-" + bj_now().strftime("%Y%m%d%H%M%S")
+    group = "migrate-" + site_now().strftime("%Y%m%d%H%M%S")
     n_set = n_skip = 0
     with store.tx() as db:
         for r in db.execute("SELECT * FROM todos WHERE deleted_at IS NULL AND due_date IS NULL ORDER BY position").fetchall():
-            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], BJ).date())
+            p = parse_date_text(r["text"], datetime.datetime.fromtimestamp(r["created_at"], SITE_TZ).date())
             out = {"id": r["id"], "text": r["text"]}
             if not p.get("due_date"):
                 n_skip += 1

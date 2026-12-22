@@ -10,7 +10,7 @@ from .config import (
 from .util import ApiError, new_id, now
 from .db import meta_get
 from .dates import (
-    bj_now, due_instant, iso_bj, next_occurrence, occurrences, parse_rrule,
+    site_now, due_instant, iso_site, next_occurrence, occurrences, parse_rrule,
     remind_instant, rrule_text, rule_from_value, rule_label, rule_public, to_date,
     to_hm, to_instant)
 from .todo_text import parse_date_text
@@ -81,7 +81,7 @@ def ext_ids(raw):
 
 
 def todo_public(r, now_dt=None):
-    now_dt = now_dt or bj_now()
+    now_dt = now_dt or site_now()
     rule = parse_rrule(r["rrule"]) if r["rrule"] else None
     due = rem = None
     overdue = False
@@ -90,11 +90,11 @@ def todo_public(r, now_dt=None):
         due = due_instant(dd, r["due_time"])
         rem = remind_instant(dd, r["due_time"], r["alert_minutes"])
         if r["done_at"] is None and r["deleted_at"] is None:
-            overdue = due < now_dt if r["due_time"] else dd < now_dt.date()
+            overdue = due.timestamp() < now_dt.timestamp() if r["due_time"] else dd < now_dt.date()
     d = {
         "id": r["id"], "title": r["text"], "text": r["text"], "notes": r["notes"] or "",
         "due_date": r["due_date"], "due_time": r["due_time"], "all_day": bool(r["due_date"] and not r["due_time"]),
-        "due_at": iso_bj(due), "alert_minutes": r["alert_minutes"], "remind_at": iso_bj(rem),
+        "due_at": iso_site(due), "alert_minutes": r["alert_minutes"], "remind_at": iso_site(rem),
         "rrule": r["rrule"], "repeat": rule_public(rule) if rule else None, "repeat_label": rule_label(rule) if rule else "",
         "overdue": overdue,
         "done": r["done_at"] is not None, "done_at": r["done_at"],
@@ -284,7 +284,7 @@ def todo_create_values(item, is_agent):
         raise ApiError(400, "缺少 title")
     f = todo_fields(body)
     if body.get("parse_date") and not any(k in body for k in ("due", "due_date", "due_time")):
-        p = parse_date_text(f["text"], bj_now().date())
+        p = parse_date_text(f["text"], site_now().date())
         if p.get("due_date"):
             f.setdefault("source_text", f["text"])
             f.update(text=p["title"], due_date=p["due_date"], due_time=p["due_time"])
@@ -308,7 +308,7 @@ def todo_update(db, actor, r, body, group):
             if r["done_at"] is None:
                 action = "complete"
                 rule = parse_rrule(new["rrule"]) if new["rrule"] else None
-                nxt = next_occurrence(to_date(new["due_date"]), rule, bj_now().date()) if rule else None
+                nxt = next_occurrence(to_date(new["due_date"]), rule, site_now().date()) if rule else None
                 if nxt:
                     occ = {k: new[k] for k in ("text", "notes", "due_date", "due_time", "alert_minutes", "source", "source_text")}
                     occ.update(done_at=t, series_id=r["id"])

@@ -1,20 +1,20 @@
-"""Beijing dates and times, and the RRULE subset used by repeating to-dos."""
+"""Site-local dates and times, and the RRULE subset used by repeating to-dos."""
 
 import datetime
 import re
 
-from .config import ALLDAY_REMIND, BJ, FREQ_UNIT, WD_CN, WEEKDAYS
+from .config import ALLDAY_REMIND, SITE_TZ, FREQ_UNIT, WD_CN, WEEKDAYS
 from .util import ApiError
 
 
-# -- dates and times (Asia/Shanghai, no DST)
+# -- dates and times
 
-def bj_now():
-    return datetime.datetime.now(BJ)
+def site_now():
+    return datetime.datetime.now(SITE_TZ)
 
 
-def iso_bj(dt):
-    return dt.astimezone(BJ).isoformat(timespec="seconds") if dt else None
+def iso_site(dt):
+    return dt.astimezone(SITE_TZ).isoformat(timespec="seconds") if dt else None
 
 
 def to_date(s, field="due_date"):
@@ -34,37 +34,52 @@ def to_hm(s, field="due_time"):
     return "%02d:%s" % (int(m.group(1)), m.group(2))
 
 
+def normalize(dt):
+    # fold=0 chooses the first occurrence of an ambiguous wall time. A UTC round
+    # trip advances nonexistent wall times by the DST gap, including recurrences.
+    try:
+        return dt.astimezone(datetime.timezone.utc).astimezone(SITE_TZ)
+    except OverflowError:
+        raise ApiError(400, "日期超出可表示的时区范围") from None
+
+
 def to_instant(v, field):
-    """ISO 8601 (naive = Beijing time), YYYY-MM-DD (00:00 Beijing) or Unix seconds → aware datetime in BJ."""
+    """ISO 8601 (naive = site time), YYYY-MM-DD (00:00 site time) or Unix seconds → aware datetime in SITE_TZ."""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return datetime.datetime.fromtimestamp(v, BJ)
+        return datetime.datetime.fromtimestamp(v, SITE_TZ)
     if isinstance(v, str):
         s = v.strip()
         if re.match(r"^[0-9]{9,11}(\.[0-9]+)?$", s):
-            return datetime.datetime.fromtimestamp(float(s), BJ)
+            return datetime.datetime.fromtimestamp(float(s), SITE_TZ)
         if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", s):
-            return datetime.datetime.combine(to_date(s, field), datetime.time(0), BJ)
+            return due_instant(to_date(s, field), None)
         s = re.sub(r"[zZ]$", "+00:00", s.replace(" ", "T", 1))
         try:
             dt = datetime.datetime.fromisoformat(s)
         except ValueError:
             dt = None
         if dt is not None:
-            return (dt.replace(tzinfo=BJ) if dt.tzinfo is None else dt).astimezone(BJ)
+            return normalize(dt.replace(tzinfo=SITE_TZ) if dt.tzinfo is None else dt)
     raise ApiError(400, "%s 必须是 ISO 8601 时间（如 2026-11-30T15:00:00+08:00）或 Unix 秒" % field)
 
 
 def due_instant(d, hm):
     t = datetime.time(int(hm[:2]), int(hm[3:5])) if hm else datetime.time(0)
-    return datetime.datetime.combine(d, t, BJ)
+    return normalize(datetime.datetime.combine(d, t, SITE_TZ))
 
 
 def remind_instant(d, hm, alert):
     if alert is None:
         return None
-    if hm:
-        return due_instant(d, hm) - datetime.timedelta(minutes=alert)
-    return due_instant(d, None) + datetime.timedelta(minutes=ALLDAY_REMIND - alert)
+    try:
+        if hm:
+            # Timed alerts are elapsed minutes, not wall-clock subtraction across DST.
+            due = due_instant(d, hm).astimezone(datetime.timezone.utc)
+            return (due - datetime.timedelta(minutes=alert)).astimezone(SITE_TZ)
+        midnight = datetime.datetime.combine(d, datetime.time(), SITE_TZ)
+        return normalize(midnight + datetime.timedelta(minutes=ALLDAY_REMIND - alert))
+    except OverflowError:
+        raise ApiError(400, "提醒时间超出范围") from None
 
 
 # -- recurrence: RRULE subset FREQ / INTERVAL / BYDAY (weekly) / UNTIL (date)

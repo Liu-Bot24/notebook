@@ -44,7 +44,6 @@ MAX_TODO_TEXT = 500
 HUMAN = "human"
 HUMAN_NAME = "我"
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-BJ_OFFSET = 8 * 3600
 IMAGE_TYPES = {
     "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
     "image/heic": "heic", "image/heif": "heif", "image/avif": "avif", "image/bmp": "bmp",
@@ -56,9 +55,22 @@ IMAGE_KEY_RE = re.compile(r"^n/\d{4}/\d{2}/[0-9a-f]{32}\.[a-z0-9]{2,5}$")
 TODO_ITEM = {"id": TODO_SCOPE, "kind": TODO_SCOPE, "title": "提醒"}
 TODO_LIVE = "deleted_at IS NULL AND archived_at IS NULL"
 TID = "(?P<tid>[0-9a-f]{16})"
-TZ_NAME = "Asia/Shanghai"
-BJ = datetime.timezone(datetime.timedelta(hours=8))
-ALLDAY_REMIND = 9 * 60          # all-day items remind relative to 09:00 on the due date
+TZ_NAME = os.getenv("NOTEBOOK_TIMEZONE", "Asia/Shanghai")
+try:
+    from zoneinfo import ZoneInfo
+    SITE_TZ = ZoneInfo(TZ_NAME)
+except (ImportError, KeyError):
+    # Keep the original zero-dependency setup usable on machines without tzdata.
+    if TZ_NAME == "Asia/Shanghai":
+        SITE_TZ = datetime.timezone(datetime.timedelta(hours=8), "CST")
+    elif TZ_NAME == "UTC":
+        SITE_TZ = datetime.timezone.utc
+    else:
+        raise ValueError("时区不可用，请检查 NOTEBOOK_TIMEZONE 并使用 Python 3.9+ 和 tzdata") from None
+ALLDAY_TIME = os.getenv("NOTEBOOK_ALLDAY_TIME", "09:00")
+if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", ALLDAY_TIME):
+    raise ValueError("NOTEBOOK_ALLDAY_TIME 应为 HH:MM")
+ALLDAY_REMIND = int(ALLDAY_TIME[:2]) * 60 + int(ALLDAY_TIME[3:])
 MAX_TODO_NOTES = 5000
 MAX_SOURCE_TEXT = 2000
 MAX_ALERT = 28 * 1440

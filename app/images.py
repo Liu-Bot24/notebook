@@ -5,7 +5,7 @@ import threading
 
 from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES, PUBLIC_URL
 from .qiniu import Qiniu
-from .util import ApiError, bj_time, log, now
+from .util import ApiError, site_time, log, now
 from . import state
 from .web import route
 
@@ -44,7 +44,7 @@ def issue_upload(body, uploader):
     if size > MAX_IMAGE_BYTES:
         raise ApiError(413, "图片不能超过 20 MB")
     t = now()
-    key = "n/%s/%s.%s" % (bj_time(t, "%Y/%m"), secrets.token_hex(16), IMAGE_TYPES[mime])
+    key = "n/%s/%s.%s" % (site_time(t, "%Y/%m"), secrets.token_hex(16), IMAGE_TYPES[mime])
     result = {"key": key, "markdown": "![图片](nbimg:%s)" % key}
     if isinstance(storage.writer, Qiniu):
         with state.STORE.tx() as db:

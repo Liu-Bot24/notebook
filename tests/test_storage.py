@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from test_api import ROOT, Client, PASS, free_port, util
+from test_api import ROOT, Client, PASS, free_port, start_server, util
 from app import db, maintenance, state
 from app.external import HttpStorage, S3Storage
 from app.storage import LocalStorage, Storage
@@ -38,7 +38,7 @@ def server(directory, **opts):
     if not auth.exists():
         auth.write_text(json.dumps({"username": "tester", "password_hash": util.hash_password(PASS, 1000)}))
     with (directory / "log").open("wb") as output:
-        proc = subprocess.Popen([sys.executable, "-B", "server.py"], cwd=ROOT, env=env, stdout=output, stderr=output)
+        proc = start_server(env, output)
         try:
             for _ in range(100):
                 if proc.poll() is not None:
@@ -52,7 +52,7 @@ def server(directory, **opts):
             assert me.call("POST", "/api/login", {"username": "tester", "password": PASS})[0] == 200
             yield me, env
         finally:
-            proc.terminate()
+            proc.stdin.close()
             proc.wait(timeout=10)
 
 
