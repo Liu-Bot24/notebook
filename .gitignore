@@ -21,3 +21,4 @@ web-settings.json
 *.key
 .pytest_cache/
 .venv/
+/output/playwright/

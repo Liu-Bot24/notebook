@@ -543,16 +543,38 @@
     setTimeout(() => user.focus());
   }
 
+  function applySite(me) {
+    App.imagesEnabled = !!me.images;
+    App.timezone = me.timezone || 'Asia/Shanghai';
+    App.alldayTime = me.allday_time || '09:00';
+    formatter = new Intl.DateTimeFormat('en-GB', { timeZone: App.timezone, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    App.imageSources = new Set((me.image_sources || []).map(s => new URL(s).origin));
+    App.sourceLabels = new Map(Object.entries(me.source_labels || {}));
+  }
+
+  function openSettings() {
+    window.openNotebookSettings({ h, api, toast, applied: async (values, patch) => {
+      applySite({ ...values, images: values.storage !== 'disabled' });
+      etags.clear();
+      // An open page retains its Content-Security-Policy. Reload only when needed
+      // and never throw away a draft just because a setting changed.
+      const refresh = ['storage', 'new_profile', 'image_sources', 'image_base_url', 'domains'].some(k => k in patch);
+      const draft = (App.ctl && (App.ctl.dirty || App.ctl.saving || App.ctl.rich.pending() || App.ctl.conflictDoc))
+        || $('.todo-input')?.value || $('.todo-opts:not([hidden])') || $('.search')?.value;
+      if (refresh && !draft) {
+        location.reload();
+        return;
+      }
+      if (App.view === 'todos' && !draft) renderTodos();
+      toast(refresh || draft ? '设置已保存，完成编辑后刷新页面即可应用全部更改' : '设置已保存');
+    } });
+  }
+
   async function start() {
     try {
       const me = await api('GET', '/api/me');
-      App.imagesEnabled = !!me.images;
-      App.timezone = me.timezone || 'Asia/Shanghai';
-      App.alldayTime = me.allday_time || '09:00';
-      formatter = new Intl.DateTimeFormat('en-GB', { timeZone: App.timezone, hourCycle: 'h23',
-        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-      App.imageSources = new Set((me.image_sources || []).map(s => new URL(s).origin));
-      App.sourceLabels = new Map(Object.entries(me.source_labels || {}));
+      applySite(me);
       App.todoOpen = me.todo_open || 0;
       App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
     } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
@@ -572,6 +594,8 @@
         'Agent', h('span', { class: 'badge ag-badge', text: App.agBadge ? String(App.agBadge) : '' })));
     const moreBtn = h('button', { class: 'icon-btn', text: '⋯', title: '更多' });
     moreBtn.addEventListener('click', () => menu(moreBtn, [
+      { label: '系统设置', action: openSettings },
+      '-',
       { label: 'Agent 连接管理', action: openConnections },
       { label: '查看 Agent 接口说明', action: () => window.open('/api/agent/guide', '_blank', 'noopener') },
       '-',
