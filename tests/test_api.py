@@ -74,7 +74,7 @@ def check(cond, msg):
 
 
 def main():
-    tmp = tempfile.mkdtemp(prefix="nbtest-")
+    tmp = tempfile.mkdtemp(prefix="nbtest #-")
     with open(os.path.join(tmp, "auth.json"), "w", encoding="utf-8") as fh:
         json.dump({"username": "tester", "password_hash": util.hash_password(PASS, 1000)}, fh)
     port = free_port()

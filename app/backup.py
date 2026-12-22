@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import tarfile
@@ -30,7 +31,7 @@ def _add(tar, name, data, mtime):
 
 
 def _database_bytes(path):
-    src = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
+    src = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
     try:
         mem = sqlite3.connect(":memory:")
         try:
