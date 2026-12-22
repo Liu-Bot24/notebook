@@ -1,9 +1,13 @@
 """Paths, environment settings and limits."""
 
 import datetime
+import ipaddress
 import os
 import re
 
+from .settings import labels, load_settings, origin
+
+load_settings()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DATA_DIR = os.environ.get("NOTEBOOK_DATA_DIR", os.path.join(BASE_DIR, "data"))
@@ -12,7 +16,15 @@ QINIU_FILE = os.environ.get("NOTEBOOK_QINIU_FILE", os.path.join(DATA_DIR, "qiniu
 LISTEN_HOST = os.environ.get("NOTEBOOK_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("NOTEBOOK_PORT", "4327"))
 PUBLIC_URL = os.environ.get("NOTEBOOK_PUBLIC_URL", "http://127.0.0.1:%d" % LISTEN_PORT).rstrip("/")
-COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1") == "1"
+origin(PUBLIC_URL)
+if not 1 <= LISTEN_PORT <= 65535:
+    raise ValueError("NOTEBOOK_PORT 必须在 1 到 65535 之间")
+COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1" if PUBLIC_URL.startswith("https://") else "0") == "1"
+TRUSTED_PROXIES = tuple(ipaddress.ip_network(x.strip()) for x in os.getenv("NOTEBOOK_TRUSTED_PROXIES", "").split(",") if x.strip())
+CLIENT_IP_HEADER = os.getenv("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")
+if not re.fullmatch("[A-Za-z0-9-]+", CLIENT_IP_HEADER):
+    raise ValueError("NOTEBOOK_CLIENT_IP_HEADER 无效")
+SOURCE_LABELS = labels(os.getenv("NOTEBOOK_SOURCE_LABELS", "{}"))
 COOKIE_NAME = "__Host-nb_session" if COOKIE_SECURE else "nb_session"
 
 SESSION_TTL = 180 * 86400

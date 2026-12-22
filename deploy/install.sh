@@ -1,58 +1,72 @@
-#!/bin/bash
-# Install or update the notebook app on the target host. Run as root from the uploaded release directory:
-#   bash deploy/install.sh
-# Requires /etc/notebook/auth.json and /etc/notebook/qiniu.json to exist already (written over SSH stdin).
+#!/usr/bin/env bash
+# Linux + systemd. Never edit the reverse proxy or overwrite a local profile.
 set -euo pipefail
-SRC="$(cd "$(dirname "$0")/.." && pwd)"
-NGINX=/usr/sbin/nginx
-VHOST=/etc/nginx/conf.d/notebook.example.org.conf
-
-id notebook >/dev/null 2>&1 || useradd --system --no-create-home --shell /sbin/nologin notebook
-
-install -d -m 755 /opt/notebook
-install -m 644 "$SRC/server.py" /opt/notebook/server.py.new
-for d in app static; do
-  rm -rf "/opt/notebook/$d.new"
-  cp -r "$SRC/$d" "/opt/notebook/$d.new"
-  find "/opt/notebook/$d.new" -name __pycache__ -prune -exec rm -rf {} +
-  find "/opt/notebook/$d.new" -type d -exec chmod 755 {} + && find "/opt/notebook/$d.new" -type f -exec chmod 644 {} +
+umask 077
+src="$(cd "$(dirname "$0")/.." && pwd)"
+app=/opt/notebook
+conf=/etc/notebook/notebook.env
+unit=/etc/systemd/system/notebook.service
+python="$(command -v "${PYTHON:-python3}")"
+[[ $EUID == 0 && "$python" =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo 'Run as root with an absolute Python path.' >&2; exit 1; }
+for tool in systemctl runuser curl; do command -v "$tool" >/dev/null; done
+[[ -f "$conf" ]] || { echo "Create $conf first. See deploy/notebook.env.example." >&2; exit 1; }
+id notebook >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin notebook
+install -d -m 755 "$app"
+install -d -o notebook -g notebook -m 700 /var/lib/notebook /etc/notebook
+for f in "$conf" /etc/notebook/{auth,qiniu,storage}.json; do
+    if [[ -f "$f" ]]; then chown notebook:notebook "$f"; chmod 600 "$f"; fi
 done
-/usr/local/bin/python3 -I -B -c "import ast,glob; [ast.parse(open(f).read(), f) for f in ['/opt/notebook/server.py.new'] + glob.glob('/opt/notebook/app.new/*.py')]"
-mv -f /opt/notebook/server.py.new /opt/notebook/server.py
-for d in app static; do
-  rm -rf "/opt/notebook/$d.old"
-  [ -d "/opt/notebook/$d" ] && mv "/opt/notebook/$d" "/opt/notebook/$d.old"
-  mv "/opt/notebook/$d.new" "/opt/notebook/$d"
-  rm -rf "/opt/notebook/$d.old"
+stage="$(mktemp -d "$app/release.XXXXXXXX")"
+install -m 644 "$src/server.py" "$stage/"
+cp -r "$src/app" "$src/static" "$stage/"
+find "$stage" -type f -exec chmod 644 {} +
+find "$stage" -type d -exec chmod 755 {} +
+run_app() {
+    runuser -u notebook -- env -i PATH=/usr/local/bin:/usr/bin:/bin NOTEBOOK_CONFIG_FILE="$conf" "$python" -I -B "$stage/server.py" "$@"
+}
+if [[ ! -f /etc/notebook/auth.json ]] && grep -qx 'NOTEBOOK_AUTH_FILE=/etc/notebook/auth.json' "$conf"; then
+    run_app init
+fi
+health="$(run_app check-config)"
+previous="$(mktemp -d "$app/previous.XXXXXXXX")"
+if [[ -f "$unit" ]]; then cp -p "$unit" "$previous/notebook.service"; fi
+was_active=0
+if systemctl is-active --quiet notebook; then was_active=1; systemctl stop notebook; fi
+swapped=()
+rollback() {
+    trap - ERR
+    set +e
+    systemctl stop notebook
+    for name in "${swapped[@]}"; do
+        if [[ -e "$app/$name" ]]; then mv "$app/$name" "$stage/$name"; fi
+        if [[ -e "$previous/$name" ]]; then mv "$previous/$name" "$app/$name"; fi
+    done
+    if [[ -f "$previous/notebook.service" ]]; then
+        cp -p "$previous/notebook.service" "$unit"
+    elif [[ -f "$unit" ]]; then
+        mv "$unit" "$stage/notebook.service"
+    fi
+    systemctl daemon-reload
+    if ((was_active)); then systemctl start notebook; fi
+    echo "Install failed. Check systemctl status notebook and $previous." >&2
+    exit 1
+}
+trap rollback ERR
+for name in app static server.py; do
+    if [[ -e "$app/$name" ]]; then mv "$app/$name" "$previous/$name"; fi
+    swapped+=("$name")
+    mv "$stage/$name" "$app/$name"
 done
-
-install -d -o notebook -g notebook -m 700 /var/lib/notebook
-install -d -o notebook -g notebook -m 700 /etc/notebook
-for f in auth.json qiniu.json; do
-  [ -s "/etc/notebook/$f" ] || { echo "missing /etc/notebook/$f" >&2; exit 1; }
-  chown notebook:notebook "/etc/notebook/$f"; chmod 600 "/etc/notebook/$f"
-done
-
-install -m 644 "$SRC/deploy/notebook.service" /etc/systemd/system/notebook.service
+sed "s|/usr/bin/env python3 |$python |" "$src/deploy/notebook.service" > "$stage/unit"
+install -m 644 "$stage/unit" "$unit"
 systemctl daemon-reload
-systemctl enable notebook >/dev/null 2>&1
 systemctl restart notebook
-for i in $(seq 1 30); do
-  curl -fsS -m 2 http://127.0.0.1:4327/healthz >/dev/null 2>&1 && break
-  sleep 0.5
+for i in {1..30}; do
+    if curl --noproxy '*' -fsS -m 2 "$health" >/dev/null 2>&1; then break; fi
+    sleep 0.5
 done
-curl -fsS -m 2 http://127.0.0.1:4327/healthz >/dev/null || { journalctl -u notebook -n 30 --no-pager; exit 1; }
-
-if [ -f "$VHOST" ] && ! cmp -s "$SRC/deploy/notebook.example.org.conf" "$VHOST"; then
-  cp -p "$VHOST" "$VHOST.bak-$(date +%Y%m%d%H%M%S)"
-fi
-install -m 644 "$SRC/deploy/notebook.example.org.conf" "$VHOST.new"
-mv -f "$VHOST.new" "$VHOST"
-if ! "$NGINX" -t 2>/tmp/notebook-nginx-test.log; then
-  cat /tmp/notebook-nginx-test.log >&2
-  rm -f "$VHOST"
-  echo "nginx config test failed; vhost removed" >&2
-  exit 1
-fi
-"$NGINX" -s reload
-echo "installed: $(systemctl is-active notebook)"
+curl --noproxy '*' -fsS -m 2 "$health" >/dev/null
+systemctl is-active --quiet notebook
+systemctl enable notebook
+trap - ERR
+echo "Installed. Previous files: $previous"

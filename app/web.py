@@ -12,7 +12,8 @@ import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 
-from .config import COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, SESSION_TTL, STATIC_DIR
+from .settings import client_ip
+from .config import CLIENT_IP_HEADER, TRUSTED_PROXIES, COOKIE_NAME, COOKIE_SECURE, MAX_BODY, SESSION_RENEW_AFTER, SESSION_TTL, STATIC_DIR
 from .util import ApiError, log, now, sha256_hex
 from .agents import create_agent
 from . import state
@@ -54,14 +55,13 @@ class Handler(BaseHTTPRequestHandler):
     # -- plumbing
     def log_request(self, code="-", size="-"):
         path = urllib.parse.urlsplit(self.path).path
-        log.info("%s %s %s %s", self.client_ip(), self.command, path[:120], code)
+        log.info("%s %s %s %s", self.client_ip(), self.command, "/api/calendar/[redacted]" if path.startswith("/api/calendar/") else path[:120], code)
 
     def log_message(self, fmt, *args):
         pass
 
     def client_ip(self):
-        return (self.headers.get(os.environ.get("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")) or self.headers.get("X-Real-IP")
-                or self.client_address[0]).strip()
+        return client_ip(self.client_address[0], self.headers, TRUSTED_PROXIES, CLIENT_IP_HEADER)
 
     def send_bytes(self, status, body, ctype, headers=None, compress=False):
         headers = list(headers or [])

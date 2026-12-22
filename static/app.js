@@ -515,6 +515,7 @@
     try {
       const me = await api('GET', '/api/me');
       App.imagesEnabled = !!me.images;
+      App.sourceLabels = new Map(Object.entries(me.source_labels || {}));
       App.todoOpen = me.todo_open || 0;
       App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
     } catch (e) { if (e.status !== 401) { $('#app').textContent = '无法连接服务器：' + e.message; } return; }
@@ -1392,7 +1393,7 @@
     const sched = scheduleFields(t);
     const review = h('input', { type: 'checkbox' }); review.checked = !!t.needs_review;
     const src = [];
-    if (t.source && t.source !== 'web') src.push('来源：' + ({ xiaoai: '小爱音箱', agent: 'Agent', feishu: '飞书', codex: 'Codex' }[t.source] || t.source));
+    if (t.source && t.source !== 'web') src.push('来源：' + (App.sourceLabels.get(t.source) || t.source));
     if (t.created_by) src.push('由 ' + t.created_by + ' 创建于 ' + fmtTime(t.created_at));
     const hist = h('div', { class: 'todo-hist', hidden: true });
     const body = h('div', { class: 'todo-form' },

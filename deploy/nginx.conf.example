@@ -1,0 +1,29 @@
+# Replace notes.example.org and both certificate paths. Match the service port.
+server {
+    listen 80;
+    server_name notes.example.org;
+    return 308 https://notes.example.org$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name notes.example.org;
+    ssl_certificate /etc/letsencrypt/live/notes.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/notes.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    client_max_body_size 21m;
+    # Calendar subscription paths and signed image URLs contain private information.
+    access_log off;
+
+    location / {
+        proxy_pass http://127.0.0.1:4327;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_cache off;
+        proxy_read_timeout 90s;
+    }
+}

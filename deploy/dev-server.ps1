@@ -1,19 +1,35 @@
-# Local development. Supply optional object storage through the server configuration.
-param([int]$Port = 4327)
+# Loopback only. Pass -ConfigFile to opt into a separate development profile.
+param([int]$Port = 4327, [string]$ConfigFile, [string]$DataDir)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$data = Join-Path $root '.dev-data'
-New-Item -ItemType Directory -Force $data | Out-Null
-$auth = Join-Path $data 'auth.json'
-if (-not (Test-Path $auth)) {
-    $password = Read-Host 'Choose a local password for dev' -AsSecureString
-    try {
-        $inputJson = @{ username='dev'; password=[Net.NetworkCredential]::new('', $password).Password } | ConvertTo-Json -Compress
-        $inputJson | python (Join-Path $root 'server.py') make-auth | Set-Content -NoNewline $auth
-    } finally { $password.Dispose(); $inputJson = $null }
+if (-not $DataDir) { $DataDir = Join-Path $root '.dev-data' }
+$python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+function Invoke-DevNotebook {
+    param([string]$Action)
+    $info = [System.Diagnostics.ProcessStartInfo]::new($python)
+    $info.UseShellExecute = $false
+    $info.WorkingDirectory = $root
+    $info.ArgumentList.Add((Join-Path $root 'server.py'))
+    if ($Action) { $info.ArgumentList.Add($Action) }
+    foreach ($name in @($info.Environment.Keys)) {
+        if ($name -like 'NOTEBOOK_*') { $info.Environment.Remove($name) | Out-Null }
+    }
+    if ($ConfigFile) {
+        $info.Environment['NOTEBOOK_CONFIG_FILE'] = (Resolve-Path -LiteralPath $ConfigFile).Path
+        if ($env:NOTEBOOK_QINIU_JSON) { $info.Environment['NOTEBOOK_QINIU_JSON'] = $env:NOTEBOOK_QINIU_JSON }
+    } else {
+        $info.Environment['NOTEBOOK_IMAGE_STORAGE'] = 'local'
+    }
+    $info.Environment['NOTEBOOK_HOST'] = '127.0.0.1'
+    $info.Environment['NOTEBOOK_PORT'] = "$Port"
+    $info.Environment['NOTEBOOK_DATA_DIR'] = $DataDir
+    $info.Environment['NOTEBOOK_AUTH_FILE'] = Join-Path $DataDir 'auth.json'
+    $info.Environment['NOTEBOOK_COOKIE_SECURE'] = '0'
+    $info.Environment['NOTEBOOK_PUBLIC_URL'] = "http://127.0.0.1:$Port"
+    $process = [System.Diagnostics.Process]::Start($info)
+    $process.WaitForExit()
+    if ($process.ExitCode) { throw "Notebook exited with $($process.ExitCode)" }
 }
-$env:NOTEBOOK_DATA_DIR = $data
-$env:NOTEBOOK_PORT = "$Port"
-$env:NOTEBOOK_COOKIE_SECURE = '0'
-$env:NOTEBOOK_PUBLIC_URL = "http://127.0.0.1:$Port"
-python (Join-Path $root 'server.py')
+$DataDir = [IO.Path]::GetFullPath($DataDir, $PWD.Path)
+if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'auth.json'))) { Invoke-DevNotebook init }
+Invoke-DevNotebook

@@ -221,7 +221,7 @@ def todo_fields(body):
     if "external_ids" in body:
         v = body["external_ids"]
         if not isinstance(v, dict):
-            raise ApiError(400, "external_ids 必须是对象，例如 {\"feishu\": \"...\"}")
+            raise ApiError(400, "external_ids 必须是对象，例如 {\"calendar\": \"...\"}")
         for k, x in v.items():
             if not EXT_KEY_RE.match(k):
                 raise ApiError(400, "external_ids 的键只能用小写字母、数字和 _ . -（最长 32）")

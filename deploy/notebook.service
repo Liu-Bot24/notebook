@@ -1,5 +1,5 @@
 [Unit]
-Description=Quick notebook (notebook.example.org)
+Description=Quick notebook
 After=network-online.target
 Wants=network-online.target
 
@@ -8,14 +8,9 @@ Type=simple
 User=notebook
 Group=notebook
 WorkingDirectory=/opt/notebook
-Environment=NOTEBOOK_HOST=127.0.0.1
-Environment=NOTEBOOK_PORT=4327
-Environment=NOTEBOOK_PUBLIC_URL=https://notebook.example.org
-Environment=NOTEBOOK_DATA_DIR=/var/lib/notebook
-Environment=NOTEBOOK_AUTH_FILE=/etc/notebook/auth.json
-Environment=NOTEBOOK_QINIU_FILE=/etc/notebook/qiniu.json
+Environment=NOTEBOOK_CONFIG_FILE=/etc/notebook/notebook.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/local/bin/python3 -I -B /opt/notebook/server.py
+ExecStart=/usr/bin/env python3 -I -B /opt/notebook/server.py
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -24,7 +19,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/notebook
-MemoryMax=200M
+MemoryMax=384M
 
 [Install]
 WantedBy=multi-user.target

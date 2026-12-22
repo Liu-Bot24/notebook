@@ -1,33 +1,16 @@
 # 快捷记事本
 
-https://notebook.example.org — 私人速记板 + 文件夹笔记 + 提醒（待办清单），可通过分享码把内容交给 Agent 长期读写；每个接入的 Agent 另有一本专属记事本，笔记可以在 Agent 之间、Agent 和你之间像邮件一样投递和回复。
+私人速记板 + 文件夹笔记 + 提醒（待办清单），可通过分享码把内容交给 Agent 长期读写；每个接入的 Agent 另有一本专属记事本，笔记可以在 Agent 之间、Agent 和你之间像邮件一样投递和回复。
 
 - 后端只用 Python 标准库（3.8+），数据存 SQLite。入口 `server.py`，代码在 `app/`：`web`（路由与请求处理）、`db`（表结构与迁移）、`docs`/`human_api`（笔记）、`dates`/`todos`/`todo_text`/`todo_api`（提醒）、`agents`/`mail`/`mail_api`（Agent 记事本与投递）、`agent_api`、`guide`（给 Agent 的说明）、`maintenance`（备份与清理）、`backup`（导出整站备份）。启动时创建的共享对象放在 `app/state.py`。
 - 前端 `static/`，原生 JS；拖动排序用 SortableJS 1.15.6（`static/vendor`，MIT）。
-- 图片由浏览器直传七牛私有空间 `your-private-bucket`，页面和 Agent 拿到的是 2 小时有效的签名链接。
+- 图片由浏览器直传七牛私有空间，页面和 Agent 拿到的是 2 小时有效的签名链接。
 - Agent 接口说明：`/api/agent/guide`（公开）。
 
-## 本地开发
+## 快速开始
 
-```powershell
-pwsh -File deploy/dev-server.ps1        # http://127.0.0.1:4327，首次运行时为 dev 设置密码
-python tests/test_api.py                # 端到端接口测试（临时目录、随机端口）
-```
-
-修改 `static/` 后需重启服务，静态资源版本号在启动时计算。
-
-## 服务器
-
-| 项目 | 位置 |
-| --- | --- |
-| 代码 | `/opt/notebook` |
-| 数据 | `/var/lib/notebook/notebook.db`，每日备份在 `backups/`（保留 7 天） |
-| 异地备份 | `python server.py backup-stream`（Python 3.11+）把数据库和七牛里的全部图片打成一个 tar.gz 写到标准输出，附 `manifest.json`（行数、大小、SHA-256），不含登录和七牛凭据，服务器上不落文件 |
-| 凭据 | `/etc/notebook/auth.json`（登录口令哈希）、`qiniu.json`（七牛密钥），notebook 用户 600 |
-| 服务 | `notebook.service`（127.0.0.1:4327） |
-| Nginx | `/etc/nginx/conf.d/notebook.example.org.conf` |
-
-更新：把 `server.py app static deploy tests` 打包上传到服务器任意目录，解压后以 root 运行 `bash deploy/install.sh`。
+运行 `python server.py init` 创建登录账户，再执行 `python server.py`，访问 http://127.0.0.1:4327。
+安装示例见 `deploy/notebook.env.example`、`deploy/nginx.conf.example`。
 
 ## 规则
 

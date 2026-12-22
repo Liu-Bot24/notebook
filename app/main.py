@@ -1,6 +1,7 @@
 """Entry point: CLI commands and the server loop."""
 
 import datetime
+import getpass
 import json
 import logging
 import os
@@ -8,8 +9,8 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-from .config import BJ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
-from .util import hash_password, log
+from .config import AUTH_FILE, BJ, DATA_DIR, LISTEN_HOST, LISTEN_PORT, PUBLIC_URL, STATIC_DIR, SYSTEM_ACTOR
+from .util import hash_password, load_json_file, log
 from .db import Store
 from . import state
 from .qiniu import load_qiniu
@@ -64,7 +65,28 @@ def cli_todo_dates(store, args):
 
 
 
+def init_account():
+    if os.path.exists(AUTH_FILE):
+        sys.exit("登录配置已存在，未覆盖")
+    user = input("用户名：").strip()
+    password = getpass.getpass("密码（至少 12 个字符）：")
+    if not user or len(password) < 12 or password != getpass.getpass("再次输入密码："):
+        sys.exit("用户名为空、密码过短或两次输入不一致")
+    os.makedirs(os.path.dirname(os.path.abspath(AUTH_FILE)), mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(AUTH_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"username": user, "password_hash": hash_password(password)}, f)
+    print("登录配置已创建")
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "init":
+        return init_account()
+    if len(sys.argv) > 1 and sys.argv[1] == "check-config":
+        auth = load_json_file(AUTH_FILE)
+        if not auth.get("username") or not auth.get("password_hash", "").startswith("pbkdf2_sha256$"):
+            sys.exit("登录配置无效")
+        print("http://%s:%d/healthz" % ("127.0.0.1" if LISTEN_HOST == "0.0.0.0" else LISTEN_HOST, LISTEN_PORT))
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "make-auth":
         cfg = json.loads(sys.stdin.read())
         sys.stdout.write(json.dumps({"username": cfg["username"], "password_hash": hash_password(cfg["password"])}))
@@ -76,8 +98,12 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "todo-dates":
         state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
         sys.exit(cli_todo_dates(state.STORE, sys.argv[2:]))
+    if len(sys.argv) > 1:
+        sys.exit("用法: python server.py [init|make-auth|check-config|todo-dates|backup-stream]")
+    if not os.path.isfile(AUTH_FILE):
+        sys.exit("缺少登录配置，请先执行 python server.py init")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
-    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
     state.STORE = Store(os.path.join(DATA_DIR, "notebook.db"))
     state.QINIU = load_qiniu()
     state.STATIC_VERSION = compute_static_version()

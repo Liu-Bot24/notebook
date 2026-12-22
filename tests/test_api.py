@@ -15,6 +15,10 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Subprocesses must never inherit a development or production configuration.
+for name in list(os.environ):
+    if name.startswith("NOTEBOOK_"):
+        del os.environ[name]
 sys.path.insert(0, ROOT)
 from app import config, dates, todo_api, todo_text, util  # noqa: E402
 from app import db as app_db  # noqa: E402

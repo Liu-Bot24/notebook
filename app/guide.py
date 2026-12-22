@@ -126,10 +126,10 @@ POST %(u)s/api/agent/connect
 | `overdue` | 只读：未完成且已过期 |
 | `done`、`archived`、`deleted` | 状态：待办 / 已完成 / 已归档（只有已完成可归档）/ 已删除（30 天内可恢复） |
 | `series_id` | 重复事项完成一次时生成的「已完成记录」指向原事项的 id |
-| `source` | 来源，短字符串：`web`（网页）、`agent`（默认）、`xiaoai`、`feishu`、`codex` 等，由写入方填写 |
+| `source` | 来源，短字符串：`web`（网页）、`agent`（默认）、`voice`、`calendar` 等，由写入方填写 |
 | `source_text` | 原话：语音识别文字或用户原始输入，记录事项是怎么来的。建立后不要改写 |
 | `needs_review`、`review_note` | 待确认：解析没把握时设为 `true` 并在 `review_note` 写明哪里不确定（如「“周五”是本周还是下周」）；网页会标出来请用户确认 |
-| `external_ids` | 外部系统的 id，如 `{"feishu": "..."}`。写入时按键合并，值为 `null` 删除该键 |
+| `external_ids` | 外部系统的 id，如 `{"calendar": "..."}`。写入时按键合并，值为 `null` 删除该键 |
 | `version` | 每次修改加 1，用于冲突检测 |
 | `seq` | 变更序号（见 3.4） |
 
@@ -150,7 +150,7 @@ POST %(u)s/api/agent/connect
 | POST | /api/agent/todos/reorder | 调整顺序：`{"ids": [...]}`，按给出的顺序重排这些待办，其他不动 |
 | GET | /api/agent/todos/changes?since=<cursor> | 变更流（见 3.4） |
 | GET | /api/agent/todos/due?from=&to=&field=remind | 时间窗口内到点的事项（见 3.5） |
-| GET | /api/agent/todos/lookup?system=feishu&external_id=... | 按外部 id 查找 |
+| GET | /api/agent/todos/lookup?system=calendar&external_id=... | 按外部 id 查找 |
 | GET | /api/agent/todos/<id>/history | 这条待办的修改记录（最新在前） |
 | GET | /api/agent/todos/history?editor=agent&limit=100 | 全部修改记录；可按 `group_id`、`before_id` 筛选 |
 | POST | /api/agent/todos/revert | 撤销：`{"group_id": "..."}` 撤销一次请求的全部改动，或 `{"history_id": n}` 撤销一条 |

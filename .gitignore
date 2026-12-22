@@ -6,3 +6,16 @@ data/
 CLAUDE.local.md
 AGENTS.md
 DEVELOPMENT_LOG.md
+.env
+*.env
+deploy/private/
+auth.json
+qiniu.json
+storage.json
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+.pytest_cache/
+.venv/
