@@ -2,6 +2,7 @@
 
 import re
 
+from .config import site
 from .util import new_id, now
 
 
@@ -24,8 +25,8 @@ from .util import new_id, now
 ME = "me"
 EVERYONE = "*"
 RESERVED_HANDLES = {"me", "user", "all", "everyone", "admin", "system", "human", "owner", "agent"}
-HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,23}$")
-CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]+")
+CHANNEL_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 INTAKE_MODES = ("ask", "auto", "open")
 INTAKE_LABEL = {"ask": "每次询问", "auto": "自动", "open": "完全允许"}
 NID = "(?P<nid>[0-9a-f]{16})"
@@ -37,12 +38,15 @@ GID = "(?P<gid>[0-9a-f]{16})"
 # -- identities
 
 def handle_for(db, name):
-    base = re.sub(r"[^a-z0-9_-]+", "-", (name or "").lower()).strip("-_")[:20]
-    if len(base) < 2 or base in RESERVED_HANDLES or not HANDLE_RE.match(base):
+    limit = site().rules.handle_chars
+    # Preserve the usual stem and reserve room for duplicate-name suffixes.
+    base = re.sub(r"[^a-z0-9_-]+", "-", (name or "").lower()).strip("-_")[:limit - 4]
+    if len(base) < 2 or base in RESERVED_HANDLES or not HANDLE_RE.fullmatch(base):
         base = "agent"
     h, n = base, (1 if base == "agent" else 2)
     while h in RESERVED_HANDLES or db.execute("SELECT 1 FROM agents WHERE handle=?", (h,)).fetchone():
-        h = "%s-%d" % (base, n)
+        suffix = "-%d" % n
+        h = base[:limit - len(suffix)] + suffix
         n += 1
     return h
 

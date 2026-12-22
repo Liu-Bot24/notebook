@@ -31,7 +31,6 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   const storage = choice([...items, ['disabled', '关闭上传']], v.storage);
   const target = choice(items, v.storage === 'disabled' ? profiles[0].name : v.storage);
   const displayName = entry('', '自定义名称，支持中文');
-  displayName.maxLength = 80;
   const naming = field('存储名称', displayName);
   const delivery = new Map(profiles.map(p => [p.name,
     JSON.parse(JSON.stringify(settings.delivery[p.name] || { selected: null, routes: [] }))]));
@@ -237,7 +236,6 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     }
     const r = cfg.routes[cfg.selected];
     const routeName = entry(r.label, '例如 国内加速');
-    routeName.maxLength = 80;
     const endpoint = entry(r.base, 'https://cdn.example.org');
     const opts = [['proxy', '签名回源 · 私有图片']];
     if (p.type !== 'local') opts.push(['public', '对象直连 · 公开图片']);
@@ -291,12 +289,18 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   tz.addEventListener('input', previewTime);
   time.addEventListener('input', previewTime);
   const presets = new Map();
-  const preset = (key, label) => {
+  const preset = (key, label, hint = '多个数值用逗号分隔，留空移除这些预设。') => {
     const input = entry(v[key].join(', '));
     presets.set(key, input);
-    return field(label, input, '多个数值用逗号分隔，留空移除这些预设。');
+    return field(label, input, hint);
   };
+  const workdays = ['MO','TU','WE','TH','FR','SA','SU'].map(day =>
+    h('input', { type: 'checkbox', value: day, checked: v.workdays.includes(day) }));
+  const workweek = h('fieldset', { class: 'pref-workdays' }, h('legend', { text: '工作日' }),
+    h('div', {}, workdays.map((box, i) => h('label', {}, box, '周' + '一二三四五六日'[i]))),
+    note('用于新建重复提醒。留空隐藏“工作日”选项，已有提醒的日期不变。'));
   const reminders = panel(heading('提醒时间'), preview, field('站点时区', tz), zones, field('全天事项提醒时间', time),
+    workweek, preset('quick_days', '快捷日期（天）', '0 是今天，1 是明天。用逗号分隔，范围为 0 到 365，留空隐藏快捷按钮。'),
     preset('timed_alerts', '定时事项提前提醒（分钟）'), preset('day_alerts', '全天事项提前提醒（天）'),
     note('超出最大提前时间的预设不会出现在选项里。变更时区会保留原日期和钟表时间，实际提醒时刻会随时区改变。日历订阅和 Agent 也会使用这里的设置。'));
 
@@ -435,12 +439,14 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
       }
     }
     record('allday_time', time.value);
+    record('workdays', workdays.filter(box => box.checked).map(box => box.value));
     for (const [key, input] of presets) {
       const durations = input.value.split(/[，,、；;\s]+/).filter(Boolean).map(Number);
-      if (validate && durations.some(n => !Number.isSafeInteger(n) || n < 1)) {
+      const quick = key === 'quick_days';
+      if (validate && durations.some(n => !Number.isSafeInteger(n) || (quick ? n < 0 || n > 365 : n < 1))) {
         select(key === 'delivery_days' ? 3 : 2);
         input.focus();
-        throw new Error('提醒和投递预设请填写正整数。');
+        throw new Error(quick ? '快捷日期请填写 0 到 365 之间的整数。' : '提醒和投递预设请填写正整数。');
       }
       record(key, [...new Set(durations)].sort((a, b) => a - b));
     }

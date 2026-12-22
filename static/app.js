@@ -80,7 +80,7 @@
   function toast(msg, err) {
     const el = h('div', { class: 'toast' + (err ? ' err' : ''), text: msg });
     $('#toast-root').append(el);
-    setTimeout(() => el.remove(), err ? 4500 : 2200);
+    setTimeout(() => el.remove(), err ? App.rules.error_ms : App.rules.toast_ms);
   }
 
   let closeMenu = null;
@@ -547,6 +547,8 @@
     App.imagesEnabled = !!me.images;
     document.title = me.title;
     App.rules = me.rules;
+    App.workdays = me.workdays;
+    App.quickDays = me.quick_days;
     App.timedAlerts = me.timed_alerts;
     App.dayAlerts = me.day_alerts;
     App.deliveryDays = me.delivery_days;
@@ -1130,11 +1132,14 @@
   const Todo = { data: null, sig: '', editing: false, dragging: false, sortable: null, byDate: store.get('todoByDate', false) };
   const typing = (e) => e.isComposing || e.keyCode === 229;
   const WD = '日一二三四五六';
-  const REPEATS = [
-    ['', '不重复'], ['FREQ=DAILY;INTERVAL=1', '每天'], ['FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR', '工作日'],
-    ['FREQ=WEEKLY;INTERVAL=1', '每周'], ['FREQ=WEEKLY;INTERVAL=2', '每两周'], ['FREQ=MONTHLY;INTERVAL=1', '每月'],
-    ['FREQ=YEARLY;INTERVAL=1', '每年'], ['custom', '自定义…'],
-  ];
+  function repeatPresets() {
+    const options = [['', '不重复'], ['FREQ=DAILY;INTERVAL=1', '每天']];
+    if (App.workdays.length) options.push(['FREQ=WEEKLY;INTERVAL=1;BYDAY=' + App.workdays.join(','), '工作日']);
+    options.push(['FREQ=WEEKLY;INTERVAL=1', '每周']);
+    if (App.rules.repeat_interval >= 2) options.push(['FREQ=WEEKLY;INTERVAL=2', '每两周']);
+    options.push(['FREQ=MONTHLY;INTERVAL=1', '每月'], ['FREQ=YEARLY;INTERVAL=1', '每年'], ['custom', '自定义…']);
+    return options;
+  }
   function timedAlerts() {
     return [[null, '不提醒'], [0, '到时提醒'], ...App.timedAlerts.map(n => [n, '提前 ' +
       (n % 1440 === 0 ? (n / 1440) + ' 天' : n % 60 === 0 ? (n / 60) + ' 小时' : n + ' 分钟')])];
@@ -1174,6 +1179,7 @@
     const v = Object.assign({ due_date: null, due_time: null, rrule: null, alert_minutes: null }, init || {});
     const date = h('input', { type: 'date', value: v.due_date || '', 'aria-label': '日期' });
     const tm = h('input', { type: 'time', value: v.due_time || '', 'aria-label': '时间（留空为全天）' });
+    const repeats = repeatPresets();
     const rep = h('select', { 'aria-label': '重复' });
     const alert = h('select', { 'aria-label': '提醒' });
     const cust = h('div', { class: 'sched-custom' });
@@ -1185,13 +1191,17 @@
     let custom = null; // rrule text that matches no preset
     const fillRepeat = (rr) => {
       rep.textContent = '';
-      const preset = REPEATS.some(([k]) => k === (rr || ''));
+      const preset = repeats.some(([k]) => k === (rr || ''));
       custom = preset ? null : rr;
-      for (const [k, l] of REPEATS) rep.append(h('option', { value: k, text: l }));
+      for (const [k, l] of repeats) rep.append(h('option', { value: k, text: l }));
       if (custom) {
-        rep.insertBefore(h('option', { value: '__cur', text: '当前：' + (init && init.repeat_label || custom) }), rep.options[REPEATS.length - 1]);
+        rep.insertBefore(h('option', { value: '__cur', text: '当前：' + (init && init.repeat_label || custom) }), rep.options[repeats.length - 1]);
         rep.value = '__cur';
       } else rep.value = rr || '';
+    };
+    const defaultAlert = () => {
+      const amount = tm.value ? App.rules.timed_default : App.rules.day_default * 1440;
+      return amount < 0 ? null : amount;
     };
     const fillAlert = (val) => {
       alert.textContent = '';
@@ -1208,14 +1218,24 @@
       daysBox.hidden = unit.value !== 'WEEKLY';
       clear.hidden = !has;
     };
-    const clear = h('button', { class: 'icon-btn', type: 'button', text: '清除', onclick: () => { date.value = ''; tm.value = ''; fillRepeat(null); fillAlert(null); sync(); } });
-    const quick = (off) => h('button', { class: 'btn chip-btn', type: 'button', text: off === 0 ? '今天' : '明天', onclick: () => setDate(shiftedDay(dayOf(siteParts()), off)) });
-    const setDate = (s) => { const was = !!date.value; date.value = s; if (!was) fillAlert(0); sync(); };
-    date.addEventListener('change', () => { if (date.value && alert.value === '' && !v._alertTouched) fillAlert(0); sync(); });
+    v._alertTouched = !!v.due_date;
+    const clear = h('button', { class: 'icon-btn', type: 'button', text: '清除', onclick: () => {
+      date.value = ''; tm.value = ''; v._alertTouched = false; fillRepeat(null); fillAlert(null); sync();
+    } });
+    const quick = (off) => h('button', { class: 'btn chip-btn', type: 'button',
+      text: ['今天', '明天', '后天'][off] || off + ' 天后', onclick: () => {
+        if (!date.value) fillAlert(defaultAlert());
+        date.value = shiftedDay(dayOf(siteParts()), off);
+        sync();
+      } });
+    date.addEventListener('change', () => {
+      if (!date.value) v._alertTouched = false;
+      if (!v._alertTouched) fillAlert(date.value ? defaultAlert() : null);
+      sync();
+    });
     tm.addEventListener('change', () => {
       const cur = alert.value === '' ? null : Number(alert.value);
-      const list = tm.value ? timedAlerts() : dayAlerts();
-      fillAlert(cur === null || list.some(([x]) => x === cur) ? cur : 0); sync();
+      fillAlert(v._alertTouched ? cur : defaultAlert()); sync();
     });
     alert.addEventListener('change', () => { v._alertTouched = true; });
     rep.addEventListener('change', () => {
@@ -1228,7 +1248,7 @@
     unit.addEventListener('change', sync);
     fillRepeat(v.rrule); fillAlert(v.alert_minutes);
     const el = h('div', { class: 'sched' },
-      h('div', { class: 'sched-row' }, quick(0), quick(1), date, tm, clear, h('small', { class: 'muted', text: App.timezone })),
+      h('div', { class: 'sched-row' }, ...App.quickDays.map(quick), date, tm, clear, h('small', { class: 'muted', text: App.timezone })),
       h('div', { class: 'sched-row' }, h('span', { class: 'sched-lab', text: '重复' }), rep, h('span', { class: 'sched-lab', text: '提醒' }), alert),
       cust);
     sync();
@@ -1848,7 +1868,7 @@
     more.addEventListener('click', () => menu(more, [
       { label: '接收模式…', action: () => openIntake(a) },
       { label: '改名', action: async () => { const n = await promptBox('改名', a.name, '保存', App.rules.agent_chars); if (n) agPatch(a.id, { name: n }); } },
-      { label: '修改 handle', action: async () => { const n = await promptBox('修改 handle（别的 Agent 用 @handle 发给它）', a.handle, '保存', 24); if (n) agPatch(a.id, { handle: n }); } },
+      { label: '修改 handle', action: async () => { const n = await promptBox('修改 handle（别的 Agent 用 @handle 发给它）', a.handle, '保存', App.rules.handle_chars); if (n) agPatch(a.id, { handle: n }); } },
       '-',
       { label: '删除这个 Agent', danger: true, action: () => deleteAgent(a) },
     ]));
@@ -1966,7 +1986,7 @@
   function openAddGrant(a) {
     const sender = h('select', {}, h('option', { value: '*', text: '任何 Agent' }),
       (AG.list || []).filter((x) => x.id !== a.id).map((x) => h('option', { value: x.id, text: x.name + ' @' + x.handle })));
-    const channel = h('input', { type: 'text', maxlength: '32', placeholder: '留空 = 全部用途' });
+    const channel = h('input', { type: 'text', maxlength: App.rules.channel_chars, placeholder: '留空 = 全部用途' });
     const note = h('input', { type: 'text', maxlength: App.rules.message_chars, placeholder: '说明（可选）' });
     const m = modal('给「' + a.name + '」添加长期授权', h('div', { class: 'todo-form' },
       h('label', { text: '发送方' }), sender, h('label', { text: '用途（channel）' }), channel, h('label', { text: '说明' }), note,

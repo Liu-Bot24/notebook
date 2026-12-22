@@ -387,7 +387,7 @@ def r_agents(req, body):
 @route("PATCH", "/api/agents/" + AID)
 def r_agent_update(req, body, aid):
     with state.STORE.tx() as db:
-        agent_by_id(db, aid)
+        current = agent_by_id(db, aid)
         if "name" in body:
             name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:site().rules.agent_chars]
             if not name:
@@ -395,8 +395,9 @@ def r_agent_update(req, body, aid):
             db.execute("UPDATE agents SET name=? WHERE id=?", (name, aid))
         if "handle" in body:
             h = str(body.get("handle") or "").strip().lstrip("@").lower()
-            if not HANDLE_RE.match(h) or h in RESERVED_HANDLES:
-                raise ApiError(400, "handle 只能用 2 到 24 个小写字母、数字、- 或 _，且不能是保留词")
+            limit = site().rules.handle_chars
+            if not HANDLE_RE.fullmatch(h) or h in RESERVED_HANDLES or (h != current["handle"] and len(h) > limit):
+                raise ApiError(400, "handle 只能用 2 到 %d 个小写字母、数字、- 或 _，且不能是保留词" % limit)
             if db.execute("SELECT 1 FROM agents WHERE handle=? AND id<>?", (h, aid)).fetchone():
                 raise ApiError(409, "这个 handle 已被占用")
             db.execute("UPDATE agents SET handle=? WHERE id=?", (h, aid))

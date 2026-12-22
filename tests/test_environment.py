@@ -248,6 +248,8 @@ for op in (h.read,h.delete):
             SOURCE_LABELS={"voice": "听写"},
             TIMEZONE="America/Chicago",
             ALLDAY_TIME="12:10",
+            QUICK_DAYS=[0, 2, 8],
+            WORKDAYS=["TU", "SA"],
             DAY_ALERTS=[2, 4],
             TIMED_ALERTS=[7, 29],
             DELIVERY_DAYS=[9, 19],
@@ -265,7 +267,7 @@ for op in (h.read,h.delete):
             info = me.call("GET", "/api/me")[1]
             self.assertEqual(info["source_labels"]["voice"], "听写")
             self.assertEqual(info["title"], "演练站点")
-            for key in ("timed_alerts", "day_alerts", "delivery_days"):
+            for key in ("timed_alerts", "day_alerts", "delivery_days", "quick_days", "workdays"):
                 self.assertEqual(info[key], self.values[key.upper()])
             self.assertEqual(me.call("GET", "/api/trash")[1]["keep_days"], 5)
             csp = me.call("GET", "/")[2]["Content-Security-Policy"]

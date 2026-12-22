@@ -25,12 +25,20 @@ def configure(page, user):
         pending_ms=550,
         repeat_interval=144,
         upcoming_days=10,
+        toast_ms=1600,
+        error_ms=2600,
+        timed_default=17,
+        day_default=2,
     )
     assert set(expected) == set(current) and all(expected[k] != v for k, v in current.items())
     page.goto(user.base)
     page.locator(".topbar [title=更多]").click()
     page.get_by_role("button", name="系统设置", exact=True).click()
     dialog = page.locator("dialog")
+    dialog.get_by_role("button", name="提醒时间").click()
+    dialog.get_by_label("快捷日期").fill("0, 3")
+    dialog.get_by_label("周五", exact=True).uncheck()
+    dialog.get_by_label("周日", exact=True).check()
     dialog.get_by_role("button", name="使用规则").click()
     for row in initial["rule_schema"]:
         group = dialog.locator(".pref-rule").filter(has=page.get_by_text(row["group"], exact=True))
@@ -107,20 +115,63 @@ def observe(context, user):
     page.locator(".tabs button").filter(has_text="提醒").click()
     page.locator(".todo-opt-btn").click()
     page.locator(".todo-input").fill("Cycle")
+    expect(page.locator(".sched").get_by_text("明天", exact=True)).to_have_count(0)
+    page.locator(".sched").get_by_text("3 天后", exact=True).click()
+    expect(page.locator(".sched input[type=date]")).to_have_value("2031-01-04")
+    alert = page.locator(".sched select[aria-label=提醒]")
+    expect(alert).to_have_value("2880")
+    page.locator(".sched input[type=time]").fill("10:00")
+    expect(alert).to_have_value("17")
+    alert.select_option("")
+    page.locator(".sched input[type=time]").fill("")
+    expect(alert).to_have_value("")
     page.locator(".sched input[type=date]").fill("2031-01-09")
+    repeat = page.locator(".sched select[aria-label=重复]")
+    repeat.select_option(label="工作日")
+    expect(repeat).to_have_value("FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,SU")
     page.locator(".sched select[aria-label=重复]").select_option("custom")
     interval = page.locator(".sched input[type=number]")
     interval.fill("145")
     page.get_by_role("button", name="添加", exact=True).click()
     assert count("/api/todos", "POST") == 0
     expect(page.locator(".todo-input")).to_have_value("Cycle")
+    error = page.locator(".toast.err")
+    page.clock.run_for(2599)
+    expect(error).to_have_count(1)
+    page.clock.run_for(1)
+    expect(error).to_have_count(0)
     interval.fill("144")
     page.get_by_role("button", name="添加", exact=True).click()
     expect(page.locator(".todo-text")).to_have_text("Cycle")
     page.get_by_role("button", name="按日期", exact=True).click()
     expect(page.locator(".todo-sec").first).to_have_text("未来 10 天")
     assert user.call("GET", "/api/todos")[1]["items"][0]["repeat"]["interval"] == 144
-    print("PASS repeat interval above 99 persisted and configured upcoming range applied")
+    assert user.call("GET", "/api/todos")[1]["items"][0]["alert_minutes"] is None
+    print("PASS repeat interval above 99, upcoming range, workweek, quick dates and alert defaults")
+    page.locator(".topbar [title=更多]").click()
+    page.get_by_role("button", name="系统设置", exact=True).click()
+    dialog = page.locator("dialog")
+    dialog.get_by_role("button", name="提醒时间").click()
+    dialog.locator("input[type=time]").fill("08:35")
+    dialog.get_by_role("button", name="保存设置").click()
+    toast = page.locator(".toast:not(.err)")
+    expect(toast).to_have_count(1)
+    page.clock.run_for(1599)
+    expect(toast).to_have_count(1)
+    page.clock.run_for(1)
+    expect(toast).to_have_count(0)
+    page.locator(".topbar [title=更多]").click()
+    page.get_by_role("button", name="系统设置", exact=True).click()
+    dialog.get_by_role("button", name="使用规则").click()
+    dialog.locator("summary").filter(has_text="笔记与提醒").click()
+    dialog.get_by_label("最大重复间隔（周期）", exact=True).fill("1")
+    dialog.get_by_label("当前登录密码").fill(PASS)
+    with page.expect_navigation():
+        dialog.get_by_role("button", name="保存设置").click()
+    page.locator(".todo-opt-btn").click()
+    expect(page.locator(".sched select[aria-label=重复] option").filter(has_text="每两周")).to_have_count(0)
+    assert user.call("GET", "/api/todos")[1]["items"][0]["repeat"]["interval"] == 144
+    print("PASS both toast timers and repeat preset removed above limit")
 
 
 def main():

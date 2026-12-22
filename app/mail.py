@@ -92,9 +92,11 @@ def resolve_recipient(db, raw, allow_everyone=True):
 def clean_channel(v):
     if v in (None, ""):
         return ""
-    if not isinstance(v, str) or not CHANNEL_RE.match(v.strip().lower()):
-        raise ApiError(400, "channel 只能用 1 到 32 个小写字母、数字、. _ -，例如 \"daily-sync\"")
-    return v.strip().lower()
+    name = v.strip().lower() if isinstance(v, str) else ""
+    limit = site().rules.channel_chars
+    if len(name) > limit or not CHANNEL_RE.fullmatch(name):
+        raise ApiError(400, "channel 只能用 1 到 %d 个小写字母、数字、. _ -" % limit)
+    return name
 
 
 def note_owner(r):
@@ -356,9 +358,11 @@ def do_send(db, sender, r, body):
     if expires is not None and (expires <= starts or expires <= t):
         raise ApiError(400, "expires_at 必须晚于现在和 starts_at")
     if sender != ME:
-        sent = db.execute("SELECT COUNT(*) AS n FROM sends WHERE sender=? AND created_at>?", (sender, t - 86400)).fetchone()["n"]
-        if sent >= site().rules.sends:
-            raise ApiError(429, "24 小时内最多发送 %d 次" % site().rules.sends)
+        rules = site().rules
+        sent = db.execute("SELECT COUNT(*) AS n FROM sends WHERE sender=? AND created_at>?",
+                          (sender, t - rules.send_hours * 3600)).fetchone()["n"]
+        if sent >= rules.sends:
+            raise ApiError(429, "%d 小时内最多发送 %d 次" % (rules.send_hours, rules.sends))
     sid = new_id()
     db.execute("INSERT INTO sends(id, note_id, sender, mode, channel, message, title, content, rev, created_at, starts_at, expires_at) "
                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",

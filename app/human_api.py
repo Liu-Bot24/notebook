@@ -55,7 +55,8 @@ def r_logout(req, body):
 
 # Keep the frequently polled session summary small. The settings dialog loads
 # the complete schema on demand, including server-only retention policies.
-EDITOR_RULES = ("agent_chars", "badge_seconds", "folder_chars", "image_mib", "max_alert",
+EDITOR_RULES = ("toast_ms", "error_ms", "timed_default", "day_default",
+                "handle_chars", "channel_chars", "agent_chars", "badge_seconds", "folder_chars", "image_mib", "max_alert",
                 "message_chars", "notes_chars", "policy_chars", "poll_seconds", "save_ms",
                 "share_minutes", "title_chars", "todo_chars", "trash_days", "tree_seconds",
                 "snippet_chars", "search_ms", "retry_ms", "pending_ms", "upcoming_days", "repeat_interval")
@@ -68,6 +69,7 @@ def r_me(req, body):
         approvals = pending_rows(db, count=True) + len(grant_requests(db))
         unread = inbox_rows(db, ME, "unread", count=True)
     return {"ok": True, "title": site().title, "rules": {k: getattr(site().rules, k) for k in EDITOR_RULES},
+            "workdays": site().workdays, "quick_days": site().quick_days,
             "timed_alerts": site().timed_alerts, "day_alerts": site().day_alerts, "delivery_days": site().delivery_days,
             "public_url": site().public_url, "source_labels": dict(site().source_labels),
             "timezone": site().timezone, "allday_time": site().allday_time, "image_sources": site().image_sources,

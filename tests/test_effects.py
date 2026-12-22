@@ -128,6 +128,127 @@ class Effects(unittest.TestCase):
             self.assertIn(b"PT23M", feed)
             self.assertEqual(t["id"].encode() in feed, visible)
 
+    def test_delivery_window_and_identifiers(self):
+        self.change(rules=dict(send_hours=2, sends=1, channel_chars=6, handle_chars=10))
+        a, info = self.agent("writer-long-name")
+        _, other = self.agent("writer-long-name")
+        self.assertNotEqual(info["handle"], other["handle"])
+        for agent in (info, other):
+            self.assertLessEqual(len(agent["handle"]), 10)
+        path = "agents/" + info["id"]
+        self.call("PATCH", path, {"handle": "abcdefghijk"}, 400)
+        self.call("PATCH", path, {"handle": "abcdefghij"})
+        self.call("POST", "grants", dict(sender=info["id"], recipient=other["id"], channel="channel"), 400)
+        self.call("POST", "grants", dict(sender=info["id"], recipient=other["id"], channel="custom"))
+        n = self.call("POST", "agent/notebook", dict(content="test"), who=a)
+        send = "agent/notebook/" + n["id"] + "/send"
+        self.call("POST", send, dict(to=["me"], channel="toolong"), 400, a)
+        self.call("POST", send, dict(to=["me"], channel="custom"), who=a)
+        db = self.sql()
+        db.execute("UPDATE sends SET created_at=?", (time.time() - 5400,))
+        self.assertIn("2 小时", self.call("POST", send, dict(to=["me"]), 429, a)["error"])
+        self.change(rules=dict(send_hours=1, channel_chars=48, handle_chars=50))
+        self.call("POST", send, dict(to=["me"], channel="ch" * 24), who=a)
+        self.call("PATCH", path, {"handle": "a" * 50})
+        guide = self.call("GET", "agent/guide", who=a).decode()
+        for word in ("1 小时内最多发送 1 次", "最多 48 个字符", "最长 50 个字符"):
+            self.assertIn(word, guide)
+        self.change(rules=dict(handle_chars=8, channel_chars=3))
+        self.assertEqual(self.call("GET", "agent/me", who=a)["agent"]["handle"], "a" * 50)
+
+    def test_external_system_edit_and_lookup(self):
+        self.change(rules=dict(external_system_chars=40, external_id_chars=9))
+        key = "k" * 40
+        self.call("POST", "todos", dict(title="a", external_ids={key + "x": "1"}), 400)
+        item = self.call("POST", "todos", dict(title="b", external_ids={key: "123456789"}))
+        path = "todos/" + item["id"]
+        self.change(rules=dict(external_system_chars=4, external_id_chars=3))
+        lookup = "todos/lookup?system=" + key + "&external_id=123456789"
+        self.assertEqual(self.call("GET", lookup)["items"][0]["id"], item["id"])
+        self.call("PATCH", path, {"external_ids": {"short": "123"}}, 400)
+        self.call("PATCH", path, {"external_ids": {"abcd": "123", key: "23456789"}})
+        self.call("PATCH", path, {"external_ids": {key: "345678901"}}, 400)
+        self.call("PATCH", path, {"external_ids": {key: None}})
+        self.assertEqual(self.call("GET", path)["external_ids"], {"abcd": "123"})
+
+    def test_settings_capacity_and_read_compatibility(self):
+        def invalid(**changes):
+            prev = self.call("GET", "settings")
+            code, _, _ = update(self.owner, prev, changes, PASS)
+            self.assertEqual(code, 400, list(changes))
+            self.assertEqual(self.call("GET", "settings")["version"], prev["version"])
+
+        self.change(rules=dict(display_chars=8, source_labels_count=2, source_label_chars=4,
+                               image_source_count=1, storage_profiles=1, preset_items=2))
+        images = ["https://a.example.org", "https://b.example.org"]
+        names = {"radio": "节目来源", "mail": "邮件"}
+        self.change(source_labels=names, aliases={"local": "12345678"}, day_alerts=[1, 2],
+                    image_sources=images[:1], title="12345678")
+        invalid(source_labels={**names, "other": "其它"})
+        invalid(source_labels={"radio": "节目来源1"})
+        invalid(image_sources=images)
+        for field in ("day_alerts", "timed_alerts", "delivery_days"):
+            self.change(**{field: [1, 2]})
+            invalid(**{field: [1, 2, 3]})
+        for field in ("title", "owner_name", "mail_folder"):
+            invalid(**{field: "123456789"})
+        invalid(aliases={"local": "123456789"})
+        route = dict(label="123456789", mode="proxy", base=images[0])
+        invalid(delivery={"local": dict(selected=0, routes=[route])})
+        profile = dict(display_name="other", type="http", upload_url=images[0],
+                       download_base=images[1], method="PUT")
+        invalid(new_profile={**profile, "display_name": "123456789"})
+        self.change(new_profile=profile)
+        invalid(new_profile={**profile, "display_name": "second"})
+        self.change(rules=dict(display_chars=100, source_labels_count=60, source_label_chars=70,
+                               image_source_count=40, storage_profiles=2, preset_items=70))
+        self.change(title="n" * 90, new_profile={**profile, "display_name": "second"},
+                    source_labels={str(i): "s" * 60 for i in range(54)},
+                    image_sources=["https://x%d.example.org" % i for i in range(35)],
+                    timed_alerts=list(range(1, 68)), delivery={"local": dict(selected=0, routes=[route])})
+        self.change(rules=dict(display_chars=8, source_labels_count=1, source_label_chars=5,
+                               image_source_count=1, storage_profiles=1, preset_items=2))
+        self.change(owner_name="owner")
+        self.service.close()
+        with server(self.root) as (me, _):
+            s = me.call("GET", "/api/settings")[1]
+            self.assertEqual(s["values"]["title"], "n" * 90)
+            self.assertEqual(len(s["profiles"]), 3)
+            self.assertEqual(len(s["values"]["source_labels"]), 54)
+            self.assertEqual(len(s["values"]["image_sources"]), 35)
+            self.assertEqual(len(s["values"]["timed_alerts"]), 67)
+            self.assertEqual(s["delivery"]["local"]["routes"][0]["label"], route["label"])
+
+    def test_site_schedule_defaults(self):
+        self.change(rules={"timed_default": 17, "day_default": 2, "due_default_days": 3, "repeat_interval": 1},
+                    workdays=["SU", "WE", "MO"], quick_days=[3, 0])
+        me = self.call("GET", "me")
+        self.assertEqual((me["quick_days"], me["workdays"]), ([0, 3], ["MO", "WE", "SU"]))
+        client, _ = self.agent()
+        record = dict(title="morning", due_date="2031-02-01")
+        a = self.call("POST", "agent/todos", {**record, "due_time": "09:00"}, who=client)
+        self.assertEqual(a["alert_minutes"], 17)
+        b = self.call("POST", "todos", record)
+        self.assertEqual(b["alert_minutes"], 2880)
+        self.assertEqual(self.call("POST", "todos", {**record, "alert_minutes": 0})["alert_minutes"], 0)
+        self.assertIsNone(self.call("POST", "todos", {**record, "alert_minutes": None})["remind_at"])
+        feed = self.call("GET", "agent/todos/due?from=2031-01-29", who=client)
+        self.assertTrue(feed["to"].startswith("2031-02-01"))
+        self.assertIn(b["id"], [r["item"]["id"] for r in feed["items"]])
+        weekly = self.call("POST", "todos", dict(record, repeat={"freq": "weekly", "byday": me["workdays"]}))
+        self.assertEqual(weekly["repeat_label"], "工作日")
+        old = self.call("GET", "settings")
+        for changes in (dict(workdays=["ZZ"]), dict(quick_days=[-1]), dict(rules={"max_alert": 100}),
+                        dict(rules={"due_days": 2})):
+            self.assertEqual(update(self.owner, old, changes, PASS)[0], 400, changes)
+        self.change(rules={"timed_default": -1, "day_default": -1}, workdays=[], quick_days=[])
+        self.assertIsNone(self.call("POST", "todos", record)["alert_minutes"])
+        self.assertIsNone(self.call("POST", "todos", dict(record, due_time="08:15"))["alert_minutes"])
+        self.assertEqual(self.call("GET", "todos/" + a["id"])["alert_minutes"], 17)
+        old = self.call("GET", "todos/" + weekly["id"])
+        self.assertNotEqual(old["repeat_label"], "工作日")
+        self.assertEqual(old["rrule"], weekly["rrule"])
+
     def test_agent_rules(self):
         self.change(
             rules=dict(

@@ -9,6 +9,7 @@ import time
 import urllib.parse
 
 from .calendar_zone import timezone_lines
+from .policy import RULES
 from .config import site
 from .config import EXT_KEY_RE, HUMAN, TID, TODO_LIVE
 from .util import ApiError, id_list, now
@@ -164,7 +165,7 @@ def r_todos_purge(req, body):
 def r_todo_changes(req, body):
     try:
         since = int((req.query.get("since") or ["0"])[0])
-        limit = max(1, min(int((req.query.get("limit") or [site().rules.changes_page])[0]), 1000))
+        limit = max(1, min(int((req.query.get("limit") or [site().rules.changes_page])[0]), RULES["changes_page"][2]))
     except ValueError:
         raise ApiError(400, "since 和 limit 必须是整数")
     with state.STORE.tx() as db:
@@ -187,7 +188,7 @@ def r_todo_due(req, body):
     n = site_now()
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
     frm = to_instant(q("from"), "from") if q("from") else n
-    to = to_instant(q("to"), "to") if q("to") else frm + datetime.timedelta(days=1)
+    to = to_instant(q("to"), "to") if q("to") else frm + datetime.timedelta(days=site().rules.due_default_days)
     field = q("field") or "remind"
     if field not in ("remind", "due"):
         raise ApiError(400, "field 只能是 remind 或 due")
@@ -228,7 +229,7 @@ def r_todo_due(req, body):
 def r_todo_lookup(req, body):
     system = (req.query.get("system") or [""])[0]
     ext = (req.query.get("external_id") or [""])[0]
-    if not EXT_KEY_RE.match(system) or not ext:
+    if len(system) > RULES["external_system_chars"][2] or not EXT_KEY_RE.fullmatch(system) or not ext:
         raise ApiError(400, "需要 system 和 external_id 参数")
     with state.STORE.tx() as db:
         todo_actor(req, db)
@@ -240,7 +241,7 @@ def r_todo_lookup(req, body):
 def r_todo_history_all(req, body):
     q = lambda k: (req.query.get(k) or [None])[0]  # noqa: E731
     try:
-        limit = max(1, min(int(q("limit") or site().rules.history_page), 500))
+        limit = max(1, min(int(q("limit") or site().rules.history_page), RULES["history_page"][2]))
         before = int(q("before_id")) if q("before_id") else None
     except ValueError:
         raise ApiError(400, "limit 和 before_id 必须是整数")

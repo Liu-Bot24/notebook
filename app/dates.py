@@ -3,8 +3,8 @@
 import datetime
 import re
 
-from .config import site
-from .config import FREQ_UNIT, WD_CN, WEEKDAYS
+from .config import FREQ_UNIT, WD_CN, WEEKDAYS, site
+from .policy import RULES
 from .util import ApiError
 
 
@@ -89,14 +89,16 @@ def make_rule(freq, interval=1, byday=None, until=None):
     freq = str(freq or "").strip().upper()
     if freq not in FREQ_UNIT:
         raise ApiError(400, "重复频率 freq 必须是 DAILY、WEEKLY、MONTHLY 或 YEARLY")
+    # Parse previously saved recurrences even after a site lowers its write limit.
+    maximum = RULES["repeat_interval"][2]
     if isinstance(interval, bool) or (isinstance(interval, float) and not interval.is_integer()):
-        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+        raise ApiError(400, "interval 必须是 1 到 %d 的整数" % maximum)
     try:
         iv = int(interval)
     except (TypeError, ValueError):
-        raise ApiError(400, "interval 必须是 1 到 999 的整数")
-    if not 1 <= iv <= 999:
-        raise ApiError(400, "interval 必须是 1 到 999 的整数")
+        raise ApiError(400, "interval 必须是 1 到 %d 的整数" % maximum)
+    if not 1 <= iv <= maximum:
+        raise ApiError(400, "interval 必须是 1 到 %d 的整数" % maximum)
     days = None
     if byday:
         if freq != "WEEKLY":
@@ -173,9 +175,10 @@ def rule_label(rule):
     base = {"DAILY": "每天", "WEEKLY": "每周", "MONTHLY": "每月", "YEARLY": "每年"}[f] if iv == 1 else "每%d%s" % (iv, FREQ_UNIT[f])
     if rule["byday"]:
         days = "、".join(WD_CN[WEEKDAYS.index(d)] for d in rule["byday"])
-        if rule["byday"] == list(WEEKDAYS[:5]):
-            days = "工作日"
-        base = ("每周" + days if days != "工作日" else "工作日") if iv == 1 else ("每%d周的周%s" % (iv, days))
+        if tuple(rule["byday"]) == site().workdays:
+            base = "工作日" if iv == 1 else "每%d周的工作日" % iv
+        else:
+            base = "每周" + days if iv == 1 else "每%d周的周%s" % (iv, days)
     if rule["until"]:
         base += "，到 %d月%d日" % (rule["until"].month, rule["until"].day)
     return base

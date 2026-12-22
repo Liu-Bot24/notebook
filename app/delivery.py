@@ -4,16 +4,18 @@ import unicodedata
 from urllib.parse import quote, urlsplit
 
 from .external import object_path
+from .policy import RULES
 from .settings import origin
 from .util import ApiError
 
 
 def display_name(value):
+    cap = RULES["display_chars"][2]
     if isinstance(value, str):
         value = unicodedata.normalize("NFC", value.strip())
-        if 1 <= len(value) <= 80 and value.isprintable():
+        if 1 <= len(value) <= cap and value.isprintable():
             return value
-    raise ApiError(400, "名称需为 1 到 80 个可显示字符")
+    raise ApiError(400, "名称需为 1 到 %d 个可显示字符" % cap)
 
 
 def unique(names):

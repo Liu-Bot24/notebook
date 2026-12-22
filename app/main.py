@@ -53,7 +53,7 @@ def cli_todo_dates(store, args):
                            review_note=p["review_note"])
                 if apply:
                     changes = {"text": p["title"], "due_date": p["due_date"], "due_time": p["due_time"],
-                               "alert_minutes": 0, "source_text": r["source_text"] or r["text"]}
+                               "alert_minutes": site().default_alert(p["due_time"]), "source_text": r["source_text"] or r["text"]}
                     if p["review_note"]:
                         changes.update(needs_review=1, review_note=p["review_note"])
                     todo_set(db, r, changes, SYSTEM_ACTOR, "migrate", group)

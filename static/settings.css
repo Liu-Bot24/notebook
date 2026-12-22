@@ -53,6 +53,11 @@
 .pref-detail dd { text-align: right; overflow-wrap: anywhere; margin: 0; }
 .pref-preview { border-left: 3px solid var(--accent); padding: 14px 16px; margin-bottom: 20px; }
 .pref-preview strong { display: block; font-size: 21px; margin: 3px 0; font-variant-numeric: tabular-nums; }
+.pref-workdays { min-width: 0; padding: 0; margin: 0 0 16px; border: 0; }
+.pref-workdays legend { font-weight: 550; padding: 0; }
+.pref-workdays div { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0; }
+.pref-workdays label { display: flex; gap: 5px; align-items: center; min-height: 32px; cursor: pointer; }
+.pref-workdays input { margin: 0; accent-color: var(--accent); }
 .pref-toggle { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 18px; cursor: pointer; }
 .pref-toggle small { margin-top: 3px; }
 .pref-toggle input {

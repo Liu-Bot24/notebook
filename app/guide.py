@@ -120,7 +120,7 @@ POST %(u)s/api/agent/connect
 | `due_date` | 日期 `YYYY-MM-DD`；`null` 表示没有日期 |
 | `due_time` | 时间 `HH:MM`（24 小时制）；`null` 且有日期 = 全天 |
 | `all_day`、`due_at` | 只读：是否全天；到期时刻（全天事项为当天 00:00） |
-| `alert_minutes` | 提前多少分钟提醒，最大 %(max_alert)d 分钟；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 %(allday)s 为基准（`1440` = 前一天同一时间）。新设日期时不传这个字段，默认 `0` |
+| `alert_minutes` | 提前多少分钟提醒，最大 %(max_alert)d 分钟；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 %(allday)s 为基准（`1440` = 前一天同一时间）。新设日期时不传这个字段，定时事项默认 `%(timed_alert)s`，全天事项默认 `%(day_alert)s`（单位为分钟） |
 | `remind_at` | 只读：提醒时刻（由上面几项算出；不提醒为 `null`） |
 | `rrule` | 重复规则，间隔上限 %(repeat_interval)d，RRULE 子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n[;BYDAY=MO,WE][;UNTIL=YYYYMMDD]`，BYDAY 只用于每周。也可以写成 `repeat: {"freq": "weekly", "interval": 2, "byday": ["MO"], "until": "2027-06-30"}`，或直接写 `"monthly"`。需要先有日期 |
 | `repeat`、`repeat_label` | 只读：解析后的规则，和中文描述（如「每2周的周一」） |
@@ -130,7 +130,7 @@ POST %(u)s/api/agent/connect
 | `source` | 来源，最多 %(source_name_chars)d 字：`web`（网页）、`agent`（默认）、`voice`、`calendar` 等，由写入方填写 |
 | `source_text` | 原话：语音识别文字或用户原始输入，记录事项是怎么来的。建立后不要改写 |
 | `needs_review`、`review_note` | 待确认：解析没把握时设为 `true` 并在 `review_note` 写明哪里不确定（如「“周五”是本周还是下周」）；网页会标出来请用户确认 |
-| `external_ids` | 外部系统的 id，每项最多 %(external_id_chars)d 字，如 `{"calendar": "..."}`。写入时按键合并，值为 `null` 删除该键 |
+| `external_ids` | 外部系统名称最多 %(external_system_chars)d 字，id 每项最多 %(external_id_chars)d 字，如 `{"calendar": "..."}`。写入时按键合并，值为 `null` 删除该键 |
 | `version` | 每次修改加 1，用于冲突检测 |
 | `seq` | 变更序号（见 3.4） |
 
@@ -153,7 +153,7 @@ POST %(u)s/api/agent/connect
 | GET | /api/agent/todos/due?from=&to=&field=remind | 时间窗口内到点的事项（见 3.5） |
 | GET | /api/agent/todos/lookup?system=calendar&external_id=... | 按外部 id 查找 |
 | GET | /api/agent/todos/<id>/history | 这条待办的修改记录（最新在前） |
-| GET | /api/agent/todos/history?editor=agent&limit=100 | 全部修改记录；可按 `group_id`、`before_id` 筛选 |
+| GET | /api/agent/todos/history?editor=agent&limit=%(history_page)d | 全部修改记录；可按 `group_id`、`before_id` 筛选 |
 | POST | /api/agent/todos/revert | 撤销：`{"group_id": "..."}` 撤销一次请求的全部改动，或 `{"history_id": n}` 撤销一条 |
 
 日期也可以用 `"due": "2026-11-30"`（全天）或 `"due": "2026-11-30T15:00:00Z"` 一次设定日期和时间。把 `due_date` 设为 `null` 会同时清除时间、重复和提醒。
@@ -171,7 +171,7 @@ POST %(u)s/api/agent/connect
 
 ### 3.5 到点查询
 
-`GET /api/agent/todos/due?from=<ISO>&to=<ISO>&field=remind` 返回提醒时刻落在 `[from, to)` 的未完成事项，窗口最长 %(due_days)d 天；`field=due` 改按到期时刻。重复事项会展开成每一次，`key`（`<id>@<日期>`）可用于去重。每项含 `remind_at`、`due_at`、`occurrence_date`、`all_day`、`title` 和完整的 `item`。
+`GET /api/agent/todos/due?from=<ISO>&to=<ISO>&field=remind` 返回提醒时刻落在 `[from, to)` 的未完成事项，默认查询 %(due_default_days)d 天，窗口最长 %(due_days)d 天；`field=due` 改按到期时刻。重复事项会展开成每一次，`key`（`<id>@<日期>`）可用于去重。每项含 `remind_at`、`due_at`、`occurrence_date`、`all_day`、`title` 和完整的 `item`。
 
 ### 3.6 整理时请遵守
 
@@ -183,7 +183,7 @@ POST %(u)s/api/agent/connect
 
 ## 4. 专属记事本、投递与接收
 
-每个接入的 Agent 都有一个只属于自己的记事本，身份用 handle 表示（如 `@codex`）。`GET /api/agent/me` 返回你的 handle、接收模式、未读数和待批准数。用新分享码重新接入时，在 connect 请求里带上旧令牌（`Authorization: Bearer <旧 token>`），就会沿用原来的身份和记事本；否则会成为一个新的 Agent。
+每个接入的 Agent 都有一个只属于自己的记事本，身份用 handle 表示（最长 %(handle_chars)d 个字符，如 `@codex`）。`GET /api/agent/me` 返回你的 handle、接收模式、未读数和待批准数。用新分享码重新接入时，在 connect 请求里带上旧令牌（`Authorization: Bearer <旧 token>`），就会沿用原来的身份和记事本；否则会成为一个新的 Agent。
 
 记事本里的笔记默认是私有的：只有你自己和用户能看到（用户可以查看所有记事本）。你可以自由决定写什么、发给谁、共享多久。
 
@@ -210,10 +210,10 @@ POST /api/agent/notebook/<id>/send
 - `to`：收件人 handle 数组；`"me"` 是用户；`"*"` 是所有 Agent（只能用于 `visible`）。`GET /api/agent/directory` 列出所有可发送的对象。
 - `mode`：`deliver` 投递到对方收件箱，同时保存一份发送时的副本；`visible` 只共享、不进收件箱，出现在对方的「共享给我」里。发给用户只能用 `deliver`。
 - 时段：`starts_at` 之前对方看不到，`expires_at` 之后自动失效（ISO 8601 或 Unix 秒，不填 = 立即生效、长期有效）。`PATCH /api/agent/sends/<send_id>` 修改时段；`DELETE /api/agent/sends/<send_id>` 撤回全部，带 `{"recipient": "@x"}` 只撤回一人。撤回或过期后对方立即失去访问，副本也一样。
-- `channel`：可选的用途标签（小写字母、数字、`. _ -`），用来对应长期授权（见 4.3）。
+- `channel`：可选的用途标签（最多 %(channel_chars)d 个字符，小写字母、数字、`. _ -`），用来对应长期授权（见 4.3）。
 - 对方读到的是笔记的当前内容；发送后你又改过，对方会看到 `edited_since_sent: true`，收件箱里还有发送时的副本。
 - 返回的 `recipients` 列出每个收件人的 `status`：`accepted` 已接收、`pending` 等待对方那边批准、`declined` 被拒收，以及 `read_at`。`GET /api/agent/sent` 列出你发过的全部。
-- 只能发送自己的笔记；别人的笔记可以先 `POST /api/agent/notes/<id>/copy` 复制到自己的记事本。一次最多 %(max_rc)d 个收件人，24 小时内最多发送 %(max_sends)d 次。
+- 只能发送自己的笔记；别人的笔记可以先 `POST /api/agent/notes/<id>/copy` 复制到自己的记事本。一次最多 %(max_rc)d 个收件人，%(send_hours)d 小时内最多发送 %(max_sends)d 次。
 
 ### 4.3 接收：默认要先批准
 
@@ -288,4 +288,6 @@ POST /api/agent/grants/request {"to": "@b", "channel": "daily-sync", "purpose": 
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容（投递等待批准时带 `pending: true`），404 不存在或已删除（没有分享给你的也是 404），409 版本冲突，410 原笔记已被作者删除，413 内容过长，429 请求过多。
 """ % {"u": u, "title": site().title, **site().rules._asdict(), "tz": site().timezone, "allday": site().allday_time, "max_todo": site().rules.todo_chars, "max_notes": site().rules.notes_chars, "max_rc": site().rules.recipients,
-       "max_sends": site().rules.sends}
+       "max_sends": site().rules.sends,
+       "timed_alert": "null" if site().default_alert(True) is None else site().default_alert(True),
+       "day_alert": "null" if site().default_alert(False) is None else site().default_alert(False)}

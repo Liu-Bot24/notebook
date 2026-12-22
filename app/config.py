@@ -104,8 +104,14 @@ PUBLIC_NAME = {"text": "title"}
 WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 WD_CN = "一二三四五六日"
 FREQ_UNIT = {"DAILY": "天", "WEEKLY": "周", "MONTHLY": "个月", "YEARLY": "年"}
-EXT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+EXT_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 SYSTEM_ACTOR = ("system", "日期整理")
+
+
+def workday_list(values):
+    if not isinstance(values, list) or any(day not in WEEKDAYS for day in values):
+        raise ValueError("请使用周一至周日对应的 MO、TU、WE、TH、FR、SA、SU")
+    return tuple(day for day in WEEKDAYS if day in values)
 
 
 @dataclass(frozen=True)
@@ -114,6 +120,8 @@ class Site:
     title: str = os.getenv("NOTEBOOK_TITLE", "快捷记事本")
     owner_name: str = os.getenv("NOTEBOOK_OWNER_NAME", "我")
     mail_folder: str = os.getenv("NOTEBOOK_MAIL_FOLDER", "Agent 往来")
+    workdays: tuple = workday_list(json.loads(os.getenv("NOTEBOOK_WORKDAYS", '["MO","TU","WE","TH","FR"]')))
+    quick_days: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_QUICK_DAYS", "[0,1]")), 0, 365)
     timed_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_TIMED_ALERTS", "[5,15,30,60,120,1440]")))
     day_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DAY_ALERTS", "[1,2,7]")))
     delivery_days: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DELIVERY_DAYS", "[1,7,30]")))
@@ -127,6 +135,10 @@ class Site:
     image_gc: bool = IMAGE_GC
     source_labels: tuple = tuple(SOURCE_LABELS.items())
     storage: object = None
+
+    def default_alert(self, timed):
+        value = self.rules.timed_default if timed else self.rules.day_default * 1440
+        return None if value < 0 else value
 
     @property
     def allday_remind(self):

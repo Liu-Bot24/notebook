@@ -26,7 +26,7 @@ _base = None
 _saved = {}
 _current = None
 _generation = ""
-FIELDS = {"owner_name", "mail_folder", "timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
+FIELDS = {"workdays", "quick_days", "owner_name", "mail_folder", "timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
           "timezone", "allday_time", "storage"}
 SENSITIVE = {"credentials", "rules", "delivery", "public_url", "image_base_url", "domains", "new_profile"}
 
@@ -60,9 +60,14 @@ def validate(fields):
     require(isinstance(fields, dict) and fields.keys() <= FIELDS, "有不支持的设置项")
     values = {}
     for key, v in fields.items():
-        if key in ("timed_alerts", "day_alerts", "delivery_days"):
+        if key in ("timed_alerts", "day_alerts", "delivery_days", "quick_days", "workdays"):
             try:
-                v = policy.presets(v)
+                if key == "workdays":
+                    v = config.workday_list(v)
+                elif key == "quick_days":
+                    v = policy.presets(v, 0, 365)
+                else:
+                    v = policy.presets(v)
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from None
         elif key in ("title", "owner_name", "mail_folder"):
@@ -83,13 +88,13 @@ def validate(fields):
         elif key == "image_gc":
             require(type(v) is bool, "自动清理必须是开关")
         elif key == "source_labels":
-            require(isinstance(v, dict) and len(v) <= 50, "最多设置 50 个来源")
+            require(isinstance(v, dict) and len(v) <= policy.RULES["source_labels_count"][2], "来源列表过长")
             require(all(valid_source(k) and len(k) <= policy.RULES["source_name_chars"][2]
-                        and isinstance(s, str) and 1 <= len(s.strip()) <= 50 and s.isprintable()
-                        for k, s in v.items()), "请填写有效的来源标识和显示名称（名称为 1 到 50 个字符）")
+                        and isinstance(s, str) and 1 <= len(s.strip()) <= policy.RULES["source_label_chars"][2] and s.isprintable()
+                        for k, s in v.items()), "请填写有效的来源标识和显示名称")
             v = tuple((k, s.strip()) for k, s in v.items())
         elif key == "image_sources":
-            require(isinstance(v, list) and len(v) <= 32, "最多添加 32 个 HTTPS 图片源")
+            require(isinstance(v, list) and len(v) <= policy.RULES["image_source_count"][2], "图片源列表过长")
             v = tuple(dict.fromkeys(address(s) for s in v))
             require(all(s.startswith("https://") for s in v) and sum(map(len, v)) <= 2048, "外链图片源只允许 HTTPS，总长度不能超过 2048")
         elif key in ("public_url", "image_base_url"):
@@ -98,7 +103,12 @@ def validate(fields):
             require(isinstance(v, str), "请选择存储方式")
             continue
         values[key] = v
-    return replace(config.DEFAULT_SITE, **values)
+    result = replace(config.DEFAULT_SITE, **values)
+    r = result.rules
+    require(r.timed_default <= r.max_alert and r.day_default * 1440 <= r.max_alert,
+            "默认提前时间不能超过最大提前时间")
+    require(r.due_default_days <= r.due_days, "到点查询默认跨度不能超过查询跨度上限")
+    return result
 
 
 def apply_http_auth(cfg, form):
@@ -262,6 +272,39 @@ def persist(data):
             os.unlink(path)
 
 
+def check_edits(changes, candidate):
+    """Apply new limits to edits without invalidating existing deployment or web settings."""
+    rules = candidate.rules
+
+    def capacity(key, value, before=()):
+        limit = getattr(rules, key)
+        require(len(value) <= max(limit, len(before)),
+                "%s最多 %d %s" % (policy.RULES[key][4], limit, policy.RULES[key][5]))
+
+    for key in ("title", "owner_name", "mail_folder"):
+        if changes.get(key) is not None:
+            capacity("display_chars", getattr(candidate, key), getattr(_current, key))
+    for key in ("timed_alerts", "day_alerts", "delivery_days", "quick_days"):
+        if changes.get(key) is not None:
+            capacity("preset_items", getattr(candidate, key), getattr(_current, key))
+    if changes.get("source_labels") is not None:
+        old = dict(_current.source_labels)
+        capacity("source_labels_count", candidate.source_labels, old)
+        for name, label in candidate.source_labels:
+            capacity("source_label_chars", label, old.get(name, ""))
+    if changes.get("image_sources") is not None:
+        capacity("image_source_count", candidate.image_sources, _current.image_sources)
+    if "new_profile" in changes:
+        capacity("display_chars", candidate.storage.label(candidate.storage.active))
+    for name in changes.get("aliases", {}):
+        capacity("display_chars", candidate.storage.label(name), _current.storage.label(name))
+    for name in changes.get("delivery", {}):
+        old = {r["label"] for r in _current.storage.delivery.get(name, {}).get("routes", [])}
+        for row in candidate.storage.delivery.get(name, {}).get("routes", []):
+            if row["label"] not in old:
+                capacity("display_chars", row["label"])
+
+
 def update(version, changes):
     global _saved, _current, _generation
     with LOCK:
@@ -285,7 +328,8 @@ def update(version, changes):
         if "new_profile" in changes:
             name, label, cfg = new_profile(changes["new_profile"])
             require(name not in _current.storage.profiles, "此配置名已存在，请换一个名称")
-            require(len(data.get("profiles", {})) < 24, "网页存储配置最多 24 个")
+            limit = validate(fields).rules.storage_profiles
+            require(len(data.get("profiles", {})) < limit, "网页存储配置最多 %d 个" % limit)
             data.setdefault("profiles", {})[name] = cfg
             if name != label:
                 data.setdefault("aliases", {})[name] = label
@@ -315,6 +359,7 @@ def update(version, changes):
                 data.setdefault("domains", {})[name] = address(url, path=True, optional=True)
         try:
             candidate = build(data)
+            check_edits(changes, candidate)
             for field, factor in (("timed_alerts", 1), ("day_alerts", 1440)):
                 if changes.get(field):
                     require(all(n * factor <= candidate.rules.max_alert for n in getattr(candidate, field)),

@@ -228,11 +228,14 @@ def todo_fields(body, previous=None):
         v = body["external_ids"]
         if not isinstance(v, dict):
             raise ApiError(400, "external_ids 必须是对象，例如 {\"calendar\": \"...\"}")
+        existing = ext_ids(previous["external_ids"]) if previous else {}
+        rules = site().rules
         for k, x in v.items():
-            if not EXT_KEY_RE.match(k):
-                raise ApiError(400, "external_ids 的键只能用小写字母、数字和 _ . -（最长 32）")
-            if x is not None and (not isinstance(x, str) or not x or len(x) > site().rules.external_id_chars):
-                raise ApiError(400, "external_ids 的值必须是 1 到 %d 字的字符串，或 null 表示删除" % site().rules.external_id_chars)
+            if not EXT_KEY_RE.fullmatch(k) or (k not in existing and len(k) > rules.external_system_chars):
+                raise ApiError(400, "external_ids 的键只能用小写字母、数字和 _ . -（最长 %d）" % rules.external_system_chars)
+            size = max(rules.external_id_chars, len(existing.get(k) or ""))
+            if x is not None and (not isinstance(x, str) or not x or len(x) > size):
+                raise ApiError(400, "external_ids 的值必须是 1 到 %d 字的字符串，或 null 表示删除" % rules.external_id_chars)
         f["external_ids"] = v
     return f
 
@@ -258,7 +261,7 @@ def todo_resolve(cur, f):
         new["due_time"] = new["rrule"] = new["alert_minutes"] = None
     else:
         if cur.get("due_date") is None and "alert_minutes" not in f:
-            new["alert_minutes"] = 0
+            new["alert_minutes"] = site().default_alert(new["due_time"])
         if new["rrule"]:
             rule = parse_rrule(new["rrule"])
             if rule["byday"]:
