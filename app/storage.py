@@ -2,9 +2,12 @@
 import os
 import re
 import secrets
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .config import DATA_DIR, IMAGE_KEY_RE, QINIU_FILE
+from .config import DATA_DIR, IMAGE_BASE_URL, IMAGE_KEY_RE, IMAGE_SOURCES, QINIU_FILE
 from .external import HttpStorage, S3Storage, read_limited
 from .qiniu import Qiniu, load_qiniu
 from .settings import origin
@@ -73,6 +76,29 @@ class Storage:
             raise ValueError("找不到指定的图片存储配置，请核对 NOTEBOOK_IMAGE_STORAGE 和存储文件")
         self.upload_origin = origin(self.writer.upload_url, allow_path=True) if isinstance(self.writer, Qiniu) else ""
         self.signing_key = secrets.token_bytes(32)
+        sources = set(IMAGE_SOURCES)
+        if IMAGE_BASE_URL:
+            sources.add(IMAGE_BASE_URL)
+        # Determine the actual download origins for CSP without fetching any images.
+        for profile in self.profiles.values():
+            sample = profile.download_url("n/2000/01/" + "0" * 32 + ".png", "")
+            if sample:
+                parts = urlsplit(sample)
+                sources.add(origin(parts.scheme + "://" + parts.netloc))
+        self.image_origins = " ".join(sorted(sources))
+
+    def check_existing(self):
+        """Preflight a deployment without opening a writable DB or migrating the schema."""
+        path = Path(DATA_DIR, "notebook.db")
+        if not path.is_file():
+            return
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(images)")}
+            if not columns:
+                return
+            column = "storage" if "storage" in columns else "'qiniu'"
+            for name, in db.execute("SELECT DISTINCT " + column + " FROM images"):
+                self.get(name)
 
     def get(self, name):
         if name not in self.profiles:

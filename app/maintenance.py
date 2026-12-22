@@ -61,7 +61,13 @@ def collect_images(store):
         key = row["key"]
         try:
             backend = state.STORAGE.get(row["storage"])
-            if backend.delete(key, row["locator"]):
+            # Multipart hosts may deduplicate different keys to one remote file.
+            shared = False
+            if row["locator"]:
+                with store.tx() as db:
+                    shared = db.execute("SELECT 1 FROM images WHERE storage=? AND locator=? AND key<>? LIMIT 1",
+                                        (row["storage"], row["locator"], key)).fetchone() is not None
+            if shared or backend.delete(key, row["locator"]):
                 with store.tx() as db:
                     db.execute("DELETE FROM images WHERE key=?", (key,))
         except Exception as exc:

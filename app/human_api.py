@@ -61,7 +61,8 @@ def r_me(req, body):
         approvals = pending_rows(db, count=True) + len(grant_requests(db))
         unread = inbox_rows(db, ME, "unread", count=True)
     return {"ok": True, "public_url": PUBLIC_URL, "source_labels": SOURCE_LABELS,
-            "timezone": TZ_NAME, "allday_time": ALLDAY_TIME, "image_sources": IMAGE_SOURCES, "images": state.STORAGE.writer is not None, "todo_open": n,
+            "timezone": TZ_NAME, "allday_time": ALLDAY_TIME, "image_sources": IMAGE_SOURCES,
+            "images": state.STORAGE.writer is not None, "todo_open": n,
             "approvals": approvals, "inbox_unread": unread}
 
 

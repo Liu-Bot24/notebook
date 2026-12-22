@@ -248,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/robots.txt":
             self.send_bytes(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
             return
-        csp = ("default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; "
+        csp = ("default-src 'self'; img-src 'self' data: blob: " + state.STORAGE.image_origins + "; "
+               "style-src 'self' 'unsafe-inline'; "
                "script-src 'self'; connect-src 'self' " + state.STORAGE.upload_origin + "; "
                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.send_bytes(200, state.INDEX_HTML, "text/html; charset=utf-8", [

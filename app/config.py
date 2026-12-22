@@ -26,7 +26,7 @@ if any(not x.startswith("https://") for x in IMAGE_SOURCES):
 IMAGE_GC = os.getenv("NOTEBOOK_IMAGE_GC", "1") == "1"
 if not 1 <= LISTEN_PORT <= 65535:
     raise ValueError("NOTEBOOK_PORT 必须在 1 到 65535 之间")
-COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1" if PUBLIC_URL.startswith("https://") else "0") == "1"
+COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1" if PUBLIC_URL.lower().startswith("https://") else "0") == "1"
 TRUSTED_PROXIES = tuple(ipaddress.ip_network(x.strip()) for x in os.getenv("NOTEBOOK_TRUSTED_PROXIES", "").split(",") if x.strip())
 CLIENT_IP_HEADER = os.getenv("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")
 if not all(re.fullmatch("[A-Za-z0-9-]+", h.strip()) for h in CLIENT_IP_HEADER.split(",")):

@@ -82,7 +82,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         return init_account()
     if len(sys.argv) > 1 and sys.argv[1] == "check-config":
-        Storage()
+        Storage().check_existing()
         auth = load_json_file(AUTH_FILE)
         if not auth.get("username") or not auth.get("password_hash", "").startswith("pbkdf2_sha256$"):
             sys.exit("登录配置无效")
@@ -110,8 +110,8 @@ def main():
     state.STATIC_VERSION = compute_static_version()
     with open(os.path.join(STATIC_DIR, "index.html"), "rb") as fh:
         state.INDEX_HTML = fh.read().replace(b"__V__", state.STATIC_VERSION.encode("ascii"))
-    threading.Thread(target=maintenance_loop, args=(state.STORE,), daemon=True).start()
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    threading.Thread(target=maintenance_loop, args=(state.STORE,), daemon=True).start()
     server.daemon_threads = True
     log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, PUBLIC_URL,
              state.STORAGE.active)

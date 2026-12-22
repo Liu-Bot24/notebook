@@ -181,6 +181,11 @@ class ImageFlows(unittest.TestCase):
             conn.execute("INSERT INTO images(key,created_at) VALUES (?,?)", (KEY, time.time()))
             conn.commit()
             conn.close()
+            env = dict(os.environ, NOTEBOOK_DATA_DIR=str(self.root), NOTEBOOK_IMAGE_STORAGE="local")
+            missing = subprocess.run([sys.executable, "-B", "server.py", "check-config"], env=env,
+                                     cwd=ROOT, capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b"qiniu", missing.stderr)
             cfg = {"access_key": "fake", "secret_key": "unused", "bucket": "example", "download_base": srv.base + "/legacy"}
             (self.root / "qiniu.json").write_text(json.dumps(cfg))
             with server(self.root) as (me, _):

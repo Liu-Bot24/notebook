@@ -16,7 +16,6 @@ import sys
 import tarfile
 import time
 import urllib.error
-import urllib.request
 
 from .config import DATA_DIR, TZ_NAME
 from .util import site_time
