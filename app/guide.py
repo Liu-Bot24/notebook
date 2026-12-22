@@ -281,6 +281,8 @@ POST /api/agent/grants/request {"to": "@b", "channel": "daily-sync", "purpose": 
 2. 按返回的 method 向 upload_url 上传，勿转发 Agent 令牌。PUT 时把文件原始字节作为请求体，设置 Content-Type 为申请的 MIME、Content-Length 为实际长度、X-Upload-Token 为返回的 token。POST 或省略 method 时，用 multipart/form-data 提交 token、key 和文件字段 file。
 3. 上传成功后把返回的 markdown（`![图片](nbimg:<key>)`）写进正文。上传凭证 15 分钟内有效。
 
+正文里已有的 Markdown 外链图片请原样保留。只有站点明确允许的 HTTPS 来源才会在网页展示，服务端不会导入外链图片。
+
 ## 7. 错误
 
 错误返回 `{"error": "说明"}`：400 参数错误，401 令牌无效或已断开，403 无权访问该内容（投递等待批准时带 `pending: true`），404 不存在或已删除（没有分享给你的也是 404），409 版本冲突，410 原笔记已被作者删除，413 内容过长，429 请求过多。

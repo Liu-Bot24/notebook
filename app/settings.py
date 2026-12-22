@@ -35,10 +35,11 @@ def origin(url, allow_path=False):
 
 def client_ip(peer, headers, networks, header):
     if networks and any(ipaddress.ip_address(peer) in net for net in networks):
-        try:
-            return str(ipaddress.ip_address(headers.get(header, "").strip()))
-        except ValueError:
-            pass
+        for name in header.split(","):
+            try:
+                return str(ipaddress.ip_address(headers.get(name.strip(), "").strip()))
+            except ValueError:
+                continue
     return peer
 
 

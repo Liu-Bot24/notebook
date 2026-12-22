@@ -17,12 +17,19 @@ LISTEN_HOST = os.environ.get("NOTEBOOK_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("NOTEBOOK_PORT", "4327"))
 PUBLIC_URL = os.environ.get("NOTEBOOK_PUBLIC_URL", "http://127.0.0.1:%d" % LISTEN_PORT).rstrip("/")
 origin(PUBLIC_URL)
+IMAGE_BASE_URL = os.getenv("NOTEBOOK_IMAGE_BASE_URL", "").rstrip("/")
+if IMAGE_BASE_URL:
+    origin(IMAGE_BASE_URL)
+IMAGE_SOURCES = [origin(x.strip()) for x in os.getenv("NOTEBOOK_IMAGE_SOURCES", "").split(",") if x.strip()]
+if any(not x.startswith("https://") for x in IMAGE_SOURCES):
+    raise ValueError("外部图片源必须使用 HTTPS")
+IMAGE_GC = os.getenv("NOTEBOOK_IMAGE_GC", "1") == "1"
 if not 1 <= LISTEN_PORT <= 65535:
     raise ValueError("NOTEBOOK_PORT 必须在 1 到 65535 之间")
 COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1" if PUBLIC_URL.startswith("https://") else "0") == "1"
 TRUSTED_PROXIES = tuple(ipaddress.ip_network(x.strip()) for x in os.getenv("NOTEBOOK_TRUSTED_PROXIES", "").split(",") if x.strip())
 CLIENT_IP_HEADER = os.getenv("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")
-if not re.fullmatch("[A-Za-z0-9-]+", CLIENT_IP_HEADER):
+if not all(re.fullmatch("[A-Za-z0-9-]+", h.strip()) for h in CLIENT_IP_HEADER.split(",")):
     raise ValueError("NOTEBOOK_CLIENT_IP_HEADER 无效")
 SOURCE_LABELS = labels(os.getenv("NOTEBOOK_SOURCE_LABELS", "{}"))
 COOKIE_NAME = "__Host-nb_session" if COOKIE_SECURE else "nb_session"

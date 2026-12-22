@@ -9,6 +9,10 @@ unit=/etc/systemd/system/notebook.service
 python="$(command -v "${PYTHON:-python3}")"
 [[ $EUID == 0 && "$python" =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo 'Run as root with an absolute Python path.' >&2; exit 1; }
 for tool in systemctl runuser curl; do command -v "$tool" >/dev/null; done
+if [[ ! -e "$conf" && -f "$src/deploy/private/notebook.env" ]]; then
+    install -d -m 700 /etc/notebook
+    install -m 600 "$src/deploy/private/notebook.env" "$conf"
+fi
 [[ -f "$conf" ]] || { echo "Create $conf first. See deploy/notebook.env.example." >&2; exit 1; }
 id notebook >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin notebook
 install -d -m 755 "$app"

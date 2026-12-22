@@ -153,7 +153,16 @@
   }
 
   // ------------------------------------------------------------ rich text (plain text + inline images)
-  const TOKEN_RE = /!\[[^\]\n]*\]\(nbimg:([A-Za-z0-9/._-]+)\)/g;
+  const TOKEN_RE = /!\[[^\]\n]*\]\((?:nbimg:(n\/[0-9]{4}\/[0-9]{2}\/[0-9a-f]{32}\.[a-z0-9]{2,5})|(https:\/\/[^\s()]+))\)/g;
+  function trustedImage(value) {
+    try {
+      const url = new URL(value);
+      return !url.username && !url.password && App.imageSources.has(url.origin);
+    } catch (e) { return false; }
+  }
+  function imageText(img) {
+    return img.dataset.markdown || (img.dataset.key ? tokenFor(img.dataset.key) : '');
+  }
   const tokenFor = (key) => '![图片](nbimg:' + key + ')';
   function makeImg(key) {
     const img = h('img', { alt: '图片', draggable: 'false', loading: 'lazy' });
@@ -169,7 +178,14 @@
     TOKEN_RE.lastIndex = 0;
     while ((m = TOKEN_RE.exec(text))) {
       if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
-      frag.append(makeImg(m[1]));
+      if (m[1]) frag.append(makeImg(m[1]));
+      else if (trustedImage(m[2])) {
+        const img = makeImg(null);
+        img.dataset.markdown = m[0];
+        img.referrerPolicy = 'no-referrer';
+        img.src = m[2];
+        frag.append(img);
+      } else frag.append(document.createTextNode(m[0]));
       last = m.index + m[0].length;
     }
     if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
@@ -178,7 +194,7 @@
   }
   function nodeLen(n) {
     if (n.nodeType === 3) return n.data.length;
-    if (n.nodeName === 'IMG') return n.dataset.key ? tokenFor(n.dataset.key).length : 0;
+    if (n.nodeName === 'IMG') return imageText(n).length;
     if (n.nodeName === 'BR') return n.dataset && n.dataset.sentinel ? 0 : 1;
     let s = 0; for (const c of n.childNodes) s += nodeLen(c); return s;
   }
@@ -196,7 +212,7 @@
           if (trailing && (out === '' || out.endsWith('\n'))) continue;
           out += '\n';
         } else if (ch.nodeName === 'IMG') {
-          if (ch.dataset.key) out += tokenFor(ch.dataset.key);
+          out += imageText(ch);
         } else if (ch.nodeName === 'DIV' || ch.nodeName === 'P') {
           if (out && !out.endsWith('\n')) out += '\n';
           walk(ch, false);
@@ -535,6 +551,7 @@
       App.alldayTime = me.allday_time || '09:00';
       formatter = new Intl.DateTimeFormat('en-GB', { timeZone: App.timezone, hourCycle: 'h23',
         year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      App.imageSources = new Set((me.image_sources || []).map(s => new URL(s).origin));
       App.sourceLabels = new Map(Object.entries(me.source_labels || {}));
       App.todoOpen = me.todo_open || 0;
       App.agBadge = (me.approvals || 0) + (me.inbox_unread || 0);
@@ -944,7 +961,7 @@
   function updateListItem(id, title, content, doc) {
     const li = document.querySelector('.note-item[data-id="' + id + '"]');
     const n = App.tree && App.tree.notes.find((x) => x.id === id);
-    const snip = content.replace(TOKEN_RE, '[图片]').replace(/\s+/g, ' ').trim().slice(0, 90);
+    const snip = content.replace(TOKEN_RE, (s, key, url) => key || trustedImage(url) ? '[图片]' : s).replace(/\s+/g, ' ').trim().slice(0, 90);
     if (n) { n.title = title; n.snippet = snip; if (doc) { n.editor_is_agent = doc.editor_is_agent; n.editor_name = doc.editor_name; } }
     if (!li) return;
     const t = li.querySelector('.t'); if (t && t.firstChild) t.firstChild.textContent = title || '无标题';

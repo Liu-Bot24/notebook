@@ -3,7 +3,7 @@ import hmac
 import secrets
 import threading
 
-from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES, PUBLIC_URL
+from .config import IMAGE_BASE_URL, HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES, PUBLIC_URL
 from .qiniu import Qiniu
 from .util import ApiError, site_time, log, now
 from . import state
@@ -125,27 +125,32 @@ def resolve(db, key):
     return state.STORAGE.profiles.get("qiniu"), ""
 
 
+def signed_url(key):
+    expires = str(int(now()) + IMAGE_URL_TTL)
+    return "%s/api/images/file/%s?t=%s.%s" % (IMAGE_BASE_URL or PUBLIC_URL, key, expires, sign("get", key, expires))
+
+
 def image_urls(keys):
     urls = {}
-    expires = str(int(now()) + IMAGE_URL_TTL)
     with state.STORE.lock:
         for key in sorted(keys):
             if not IMAGE_KEY_RE.fullmatch(key):
                 continue
             store, locator = resolve(state.STORE.conn, key)
             if store:
-                urls[key] = store.download_url(key, locator) or (
-                    "%s/api/images/file/%s?t=%s.%s" % (PUBLIC_URL, key, expires, sign("get", key, expires)))
+                urls[key] = store.download_url(key, locator) or signed_url(key)
     return urls
 
 
-def serve(req, key):
+def serve(req, key, via_cdn=False):
     with state.STORE.tx() as db:
         store, locator = resolve(db, key)
     if not store:
         raise ApiError(404, "找不到图片存储")
     headers = [("Cache-Control", "private, no-store"), ("Content-Security-Policy", "default-src 'none'; sandbox")]
     url = store.download_url(key, locator)
+    if not url and via_cdn and IMAGE_BASE_URL:
+        url = signed_url(key)
     if url:
         req.send_bytes(302, b"", "text/plain", [("Location", url)] + headers + list(req.extra_headers))
         return
@@ -162,7 +167,7 @@ def serve(req, key):
 
 @route("GET", "/img/" + KEY)
 def r_image(req, body, key):
-    serve(req, key)
+    serve(req, key, via_cdn=True)
 
 
 @route("GET", "/api/images/file/" + KEY, auth=None)

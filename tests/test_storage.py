@@ -161,6 +161,19 @@ class ImageFlows(unittest.TestCase):
             self.assertEqual(me.call("POST", "/api/images/upload-token", {})[0], 503)
             self.assertEqual(me.call("GET", path)[1], PNG)
 
+    def test_cdn(self):
+        origin = "https://cdn.example.org"
+        with server(self.root, NOTEBOOK_IMAGE_BASE_URL=origin) as (me, _):
+            up = ticket(me)
+            self.assertEqual(put(up), 200)
+            status, _, headers = me.call("GET", "/img/" + up["key"])
+            self.assertEqual(status, 302)
+            signed = headers["Location"]
+            self.assertTrue(signed.startswith(origin + "/api/images/file/"))
+            anonymous = Client(me.base)
+            self.assertEqual(anonymous.call("GET", signed[len(origin):])[1], PNG)
+            self.assertEqual(anonymous.call("GET", urlsplit(signed).path)[0], 403)
+
     def test_legacy_switch_and_backup(self):
         with bucket() as srv:
             conn = sqlite3.connect(self.root / "notebook.db")

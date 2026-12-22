@@ -40,6 +40,8 @@ class Settings(unittest.TestCase):
                                     ("127.0.0.1", nets, "192.0.2.3")]:
             self.assertEqual(client_ip(peer, headers, net, "X-Real-IP"), expected)
         self.assertEqual(client_ip("127.0.0.1", headers, nets, "X-CDN-IP"), "2001:db8::2")
+        self.assertEqual(client_ip("127.0.0.1", headers, nets, "X-CDN-IP, X-Real-IP"), "2001:db8::2")
+        self.assertEqual(client_ip("127.0.0.1", headers, nets, "Absent, X-Real-IP"), "192.0.2.3")
         self.assertEqual(client_ip("127.0.0.1", {"X-Real-IP": "invalid"}, nets, "X-Real-IP"), "127.0.0.1")
 
     def test_init_never_overwrites(self):

@@ -5,7 +5,7 @@ import os
 import time
 import traceback
 
-from .config import BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
+from .config import IMAGE_GC, BACKUP_KEEP, DATA_DIR, HISTORY_TTL, TRASH_TTL
 from .util import site_time, log, now
 from . import state
 from .docs import image_keys_in, purge_docs
@@ -42,7 +42,7 @@ def maintenance_once(store):
 
 def collect_images(store):
     """Delete stored objects that no doc, trashed doc, backup version or sent copy references any more (after a 2-day grace)."""
-    if state.STORAGE is None or state.STORAGE.active == "disabled":
+    if not IMAGE_GC or state.STORAGE is None or state.STORAGE.active == "disabled":
         return
     t = now()
     with store.tx() as db:

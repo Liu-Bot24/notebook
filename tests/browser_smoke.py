@@ -10,7 +10,8 @@ from test_storage import PASS, PNG, server
 
 def main():
     with tempfile.TemporaryDirectory() as d, server(
-        Path(d), NOTEBOOK_TIMEZONE="America/New_York", NOTEBOOK_ALLDAY_TIME="07:45"
+        Path(d), NOTEBOOK_TIMEZONE="America/New_York", NOTEBOOK_ALLDAY_TIME="07:45",
+        NOTEBOOK_IMAGE_SOURCES="https://media.example.org"
     ) as (me, _), sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
@@ -42,6 +43,25 @@ def main():
             expect(image).to_be_visible()
             expect(image).to_have_js_property("naturalWidth", 1)
             print("PASS login, paste, save, reload and full-resolution local download")
+            seen = []
+            def image_source(route):
+                seen.append(route.request.url)
+                route.fulfill(status=200, content_type="image/png", body=PNG)
+            page.route("https://**/*", image_source)
+            good = "![cover](https://media.example.org/book.png)"
+            bad = "![other](https://other.example.org/book.png)"
+            status, _, _ = me.call("PUT", "/api/docs/pad", {"content": good + " " + bad})
+            assert status == 200
+            page.reload()
+            expect(editor.locator("img")).to_have_count(1)
+            expect(editor.locator("img")).to_have_js_property("naturalWidth", 1)
+            expect(editor).to_contain_text(bad)
+            assert seen == ["https://media.example.org/book.png"]
+            with page.expect_response(lambda r: r.request.method == "PUT" and "/api/docs/pad" in r.url):
+                editor.press("Control+End")
+                page.keyboard.insert_text(" more")
+            assert good + " " + bad in me.call("GET", "/api/docs/pad")[1]["content"]
+            print("PASS allowlisted image source, untrusted text and lossless Markdown save")
             page.locator(".tabs button").filter(has_text="提醒").click()
             page.locator(".todo-opt-btn").click()
             for width in (1280, 390):
