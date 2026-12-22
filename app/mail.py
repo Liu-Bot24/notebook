@@ -577,7 +577,7 @@ def pending_public(db, row, full=False):
     d = {"send_id": row["id"], "recipient": party(db, row["recipient"]), "from": party(db, row["sender"]),
          "mode": row["mode"], "channel": row["channel"] or "", "message": row["message"] or "", "title": row["title"],
          "note_id": row["note_id"], "sent_at": row["created_at"], "expires_at": row["expires_at"],
-         "length": len(row["content"]), "snippet": snippet(row["content"], 160), "via_everyone": bool(row["via_all"]),
+         "length": len(row["content"]), "snippet": snippet(row["content"], site().rules.inbox_preview), "via_everyone": bool(row["via_all"]),
          "in_conversation": in_conversation(db, row["note_id"], row["recipient"])}
     if full:
         d["content"] = row["content"]

@@ -104,12 +104,15 @@ def change_size(a, b):
 
 def is_large_change(old, new):
     c = change_size(old, new)
-    return c >= 500 or (c >= 50 and len(old) >= 100 and c >= 0.4 * len(old))
+    r = site().rules
+    return c >= r.snapshot_chars or (c >= r.snapshot_min and len(old) >= r.snapshot_base
+                                    and c * 100 >= r.snapshot_percent * len(old))
 
 
 def is_drift(base, new):
     c = change_size(base, new)
-    return c >= 1500 or (c >= 200 and c >= 0.5 * max(len(base), 1))
+    r = site().rules
+    return c >= r.drift_chars or (c >= r.drift_min and c * 100 >= r.drift_percent * max(len(base), 1))
 
 
 def id_list(body, key="ids", limit=1000):

@@ -57,7 +57,8 @@ def r_logout(req, body):
 # the complete schema on demand, including server-only retention policies.
 EDITOR_RULES = ("agent_chars", "badge_seconds", "folder_chars", "image_mib", "max_alert",
                 "message_chars", "notes_chars", "policy_chars", "poll_seconds", "save_ms",
-                "share_minutes", "title_chars", "todo_chars", "trash_days", "tree_seconds")
+                "share_minutes", "title_chars", "todo_chars", "trash_days", "tree_seconds",
+                "snippet_chars", "search_ms", "retry_ms", "pending_ms", "upcoming_days", "repeat_interval")
 
 
 @route("GET", "/api/me")
@@ -80,9 +81,10 @@ def r_tree(req, body):
         pad = doc_row(db, PAD_ID)
         folders = [dict(r) for r in db.execute("SELECT id, parent_id, name, position FROM folders ORDER BY position, created_at")]
         notes = []
-        for r in db.execute("SELECT id, kind, folder_id, title, substr(content, 1, 400) AS content, rev, position, "
+        for r in db.execute("SELECT id, kind, folder_id, title, substr(content, 1, ?) AS content, rev, position, "
                             "created_at, updated_at, editor, editor_name, deleted_at FROM docs "
-                            "WHERE kind='note' AND deleted_at IS NULL ORDER BY position, created_at DESC"):
+                            "WHERE kind='note' AND deleted_at IS NULL ORDER BY position, created_at DESC",
+                            (max(400, site().rules.snippet_chars * 2),)):
             d = doc_public(r, full=False)
             del d["length"]
             notes.append(d)
@@ -103,8 +105,9 @@ def r_search(req, body):
             d = doc_public(r, full=False)
             idx = r["content"].lower().find(q.lower())
             if idx >= 0:
-                start = max(0, idx - 30)
-                d["snippet"] = ("…" if start else "") + snippet(r["content"][start:idx + 90], 120)
+                start = max(0, idx - site().rules.search_before)
+                d["snippet"] = ("…" if start else "") + snippet(r["content"][start:idx + site().rules.snippet_chars],
+                                                                       site().rules.search_before + site().rules.snippet_chars)
             out.append(d)
     return {"results": out}
 
@@ -130,7 +133,7 @@ def r_put_doc(req, body, doc_id):
 def r_snapshot(req, body, doc_id):
     with state.STORE.tx() as db:
         r = doc_row(db, doc_id)
-        vid = snapshot(db, r, str(body.get("reason") or "手动备份")[:60])
+        vid = snapshot(db, r, str(body.get("reason") or "手动备份")[:site().rules.reason_chars])
         return {"snapshot_id": vid}
 
 

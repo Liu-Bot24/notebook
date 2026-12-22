@@ -8,7 +8,9 @@ from .util import ApiError, is_drift, is_large_change, new_id, now
 
 # ---------------------------------------------------------------- doc helpers
 
-def snippet(text, n=90):
+def snippet(text, n=None):
+    if n is None:
+        n = site().rules.snippet_chars
     text = IMAGE_TOKEN_RE.sub("[图片]", text or "")
     return re.sub(r"\s+", " ", text).strip()[:n]
 
@@ -151,7 +153,7 @@ def version_public(v, full=False):
     d = {
         "id": v["id"], "created_at": v["created_at"], "reason": v["reason"] or "",
         "editor_name": v["editor_name"] or "", "title": v["title"], "length": len(v["content"]),
-        "preview": snippet(v["content"], 120), "doc_rev": v["doc_rev"],
+        "preview": snippet(v["content"], site().rules.version_preview), "doc_rev": v["doc_rev"],
     }
     if full:
         d["content"] = v["content"]

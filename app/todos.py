@@ -203,7 +203,11 @@ def todo_fields(body, previous=None):
         f["due_time"] = None if v in (None, "") else to_hm(v)
     if "rrule" in body or "repeat" in body:
         v = body["rrule"] if "rrule" in body else body["repeat"]
-        f["rrule"] = None if v in (None, "", False) else rrule_text(rule_from_value(v))
+        rule = None if v in (None, "", False) else rule_from_value(v)
+        f["rrule"] = rrule_text(rule) if rule else None
+        if (rule and rule["interval"] > site().rules.repeat_interval
+                and (not previous or f["rrule"] != previous["rrule"])):
+            raise ApiError(400, "重复间隔不能超过 %d" % site().rules.repeat_interval)
     if "alert_minutes" in body:
         v = body["alert_minutes"]
         if v is not None:
@@ -212,13 +216,13 @@ def todo_fields(body, previous=None):
             v = int(v)
         f["alert_minutes"] = v
     if "source" in body:
-        f["source"] = opt_str(body["source"], "source", 40, oneline=True)
+        f["source"] = opt_str(body["source"], "source", limit("source", site().rules.source_name_chars), oneline=True)
     if "source_text" in body:
         f["source_text"] = opt_str(body["source_text"], "source_text", limit("source_text", site().rules.source_chars))
     if "needs_review" in body:
         f["needs_review"] = 1 if body["needs_review"] else 0
     if "review_note" in body:
-        f["review_note"] = opt_str(body["review_note"], "review_note", 500, oneline=True)
+        f["review_note"] = opt_str(body["review_note"], "review_note", limit("review_note", site().rules.review_chars), oneline=True)
     if "external_ids" in body:
         v = body["external_ids"]
         if not isinstance(v, dict):
@@ -226,8 +230,8 @@ def todo_fields(body, previous=None):
         for k, x in v.items():
             if not EXT_KEY_RE.match(k):
                 raise ApiError(400, "external_ids 的键只能用小写字母、数字和 _ . -（最长 32）")
-            if x is not None and (not isinstance(x, str) or not x or len(x) > 200):
-                raise ApiError(400, "external_ids 的值必须是 1 到 200 字的字符串，或 null 表示删除")
+            if x is not None and (not isinstance(x, str) or not x or len(x) > site().rules.external_id_chars):
+                raise ApiError(400, "external_ids 的值必须是 1 到 %d 字的字符串，或 null 表示删除" % site().rules.external_id_chars)
         f["external_ids"] = v
     return f
 

@@ -448,7 +448,7 @@
       clearTimeout(this.timer);
       if (!this.dirty || !this.id || this.conflictDoc) return;
       if (this.saving) { this.again = true; return; }
-      if (this.rich.pending()) { this.status('图片上传中…'); this.timer = setTimeout(() => this.save(), 800); return; }
+      if (this.rich.pending()) { this.status('图片上传中…'); this.timer = setTimeout(() => this.save(), App.rules.pending_ms); return; }
       this.saving = true;
       const seq = this.seq, id = this.id;
       try {
@@ -460,7 +460,7 @@
       } catch (e) {
         if (this.id !== id) return;
         if (e.status === 409 && e.data && e.data.doc) this.showConflict(e.data.doc);
-        else if (e.status !== 401) { this.status('保存失败：' + e.message + '，稍后自动重试', true); this.timer = setTimeout(() => this.save(), 5000); }
+        else if (e.status !== 401) { this.status('保存失败：' + e.message + '，稍后自动重试', true); this.timer = setTimeout(() => this.save(), App.rules.retry_ms); }
       } finally {
         this.saving = false;
         if (this.again) { this.again = false; this.save(); }
@@ -868,7 +868,7 @@
     pane.append(head);
     if (!isTrash) {
       const search = h('input', { class: 'search', type: 'search', placeholder: '搜索全部笔记和速记', value: App.search });
-      search.addEventListener('input', debounce(() => { App.search = search.value.trim(); runSearch(); }, 250));
+      search.addEventListener('input', debounce(() => { App.search = search.value.trim(); runSearch(); }, App.rules.search_ms));
       pane.append(h('div', { class: 'pane-head' }, search));
       if (hadFocus) setTimeout(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); });
     }
@@ -992,7 +992,7 @@
   function updateListItem(id, title, content, doc) {
     const li = document.querySelector('.note-item[data-id="' + id + '"]');
     const n = App.tree && App.tree.notes.find((x) => x.id === id);
-    const snip = content.replace(TOKEN_RE, (s, key, url) => key || trustedImage(url) ? '[图片]' : s).replace(/\s+/g, ' ').trim().slice(0, 90);
+    const snip = content.replace(TOKEN_RE, (s, key, url) => key || trustedImage(url) ? '[图片]' : s).replace(/\s+/g, ' ').trim().slice(0, App.rules.snippet_chars);
     if (n) { n.title = title; n.snippet = snip; if (doc) { n.editor_is_agent = doc.editor_is_agent; n.editor_name = doc.editor_name; } }
     if (!li) return;
     const t = li.querySelector('.t'); if (t && t.firstChild) t.firstChild.textContent = title || '无标题';
@@ -1177,7 +1177,7 @@
     const rep = h('select', { 'aria-label': '重复' });
     const alert = h('select', { 'aria-label': '提醒' });
     const cust = h('div', { class: 'sched-custom' });
-    const n = h('input', { type: 'number', min: '1', max: '99', value: '1', 'aria-label': '间隔' });
+    const n = h('input', { type: 'number', min: '1', max: App.rules.repeat_interval, value: '1', 'aria-label': '间隔' });
     const unit = h('select', { 'aria-label': '单位' }, ...[['DAILY', '天'], ['WEEKLY', '周'], ['MONTHLY', '个月'], ['YEARLY', '年']].map(([k, l]) => h('option', { value: k, text: l })));
     const days = WD.split('').map((c, i) => h('label', { class: 'wd' }, h('input', { type: 'checkbox', value: ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][i] }), c));
     const daysBox = h('span', { class: 'wds' }, ...days.slice(1), days[0]);
@@ -1239,7 +1239,12 @@
         let rrule = rep.value;
         if (rrule === '__cur') rrule = custom;
         else if (rrule === 'custom') {
-          rrule = 'FREQ=' + unit.value + ';INTERVAL=' + Math.max(1, Math.min(99, parseInt(n.value, 10) || 1));
+          if (!n.value || !n.checkValidity()) {
+            toast('重复间隔应为 1 到 ' + App.rules.repeat_interval + ' 的整数', true);
+            n.focus();
+            return null;
+          }
+          rrule = 'FREQ=' + unit.value + ';INTERVAL=' + n.valueAsNumber;
           const sel = days.filter((d) => d.firstChild.checked).map((d) => d.firstChild.value);
           if (unit.value === 'WEEKLY' && sel.length) rrule += ';BYDAY=' + sel.join(',');
         }
@@ -1263,7 +1268,9 @@
     const add = async () => {
       const text = input.value.trim();
       if (!text) return;
-      const body = Object.assign({ title: text }, opts.hidden ? {} : sched.get());
+      const values = opts.hidden ? {} : sched.get();
+      if (!values) return;
+      const body = Object.assign({ title: text }, values);
       input.value = '';
       try {
         await api('POST', '/api/todos', body);
@@ -1310,7 +1317,7 @@
     const diff = dayDiff(t.due_date);
     if (diff <= 0) return ['today', '今天'];
     if (diff === 1) return ['tomorrow', '明天'];
-    if (diff < 7) return ['week', '未来 7 天'];
+    if (diff < App.rules.upcoming_days) return ['week', '未来 ' + App.rules.upcoming_days + ' 天'];
     return ['later', '以后'];
   }
 
@@ -1504,6 +1511,7 @@
       const v = title.value.trim();
       if (!v) { toast('标题不能为空', true); return; }
       const s = sched.get();
+      if (!s) return;
       const patch = { version: t.version };
       if (v !== t.title) patch.title = v;
       if (notes.value.trim() !== (t.notes || '')) patch.notes = notes.value;

@@ -3,6 +3,7 @@
 import datetime
 import re
 
+from .config import site
 from .dates import _safe_date
 
 
@@ -34,7 +35,7 @@ def parse_date_text(text, ref):
         date = _safe_date(int(m.group("y")), mo, dy)
     else:
         date = _safe_date(ref.year, mo, dy)
-        if date and date < ref - datetime.timedelta(days=60):
+        if date and date < ref - datetime.timedelta(days=site().rules.date_lookback):
             date = _safe_date(ref.year + 1, mo, dy)
     if not date:
         return {"reason": "日期无效"}

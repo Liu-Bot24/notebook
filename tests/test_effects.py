@@ -17,7 +17,8 @@ class Effects(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.owner, self.env = self.stack.enter_context(server(self.root))
+        self.service = self.stack.enter_context(contextlib.ExitStack())
+        self.owner, self.env = self.service.enter_context(server(self.root))
 
     def call(self, method, path, body=None, expected=200, who=None):
         status, result, _ = (who or self.owner).call(method, "/api/" + path, body)
@@ -137,6 +138,105 @@ class Effects(unittest.TestCase):
         self.call("POST","login",dict(username="tester",password=PASS),who=session)
         self.assertAlmostEqual(next(iter(session.jar)).expires-time.time(),4*86400,delta=3)
         self.assertTrue((self.root/"images"/up["key"]).exists())
+
+
+    def test_snapshots_and_previews(self):
+        self.change(rules=dict(snapshot_chars=10,snapshot_min=3,snapshot_base=9,snapshot_percent=60,
+                               drift_chars=50,drift_min=50,drift_percent=90,reason_chars=4,agent_reason_chars=5,
+                               snippet_chars=6,version_preview=8,search_before=2,inbox_preview=3))
+        def changed(old, new):
+            doc=self.call("POST","notes",{"content":old})
+            result=self.call("PUT","docs/"+doc["id"],{"content":new})
+            return result["snapshot_id"] is not None
+        self.assertFalse(changed("a","a"+"b"*9))
+        self.assertTrue(changed("a","a"+"b"*10))
+        self.assertFalse(changed("a"*7,"b"*7))   # title separator counts towards original length
+        self.assertTrue(changed("a"*8,"b"*8))
+        self.assertFalse(changed("a"*9,"b"*5+"a"*4))
+        self.assertTrue(changed("a"*9,"b"*6+"a"*3))
+        self.change(rules=dict(snapshot_chars=100,snapshot_min=100,drift_chars=10,drift_min=7,drift_percent=50))
+        self.assertFalse(changed("aaaaa","bbbbbb"))
+        self.assertTrue(changed("aaaaa","bbbbbbb"))
+        def drift(n):
+            d=self.call("POST","notes",dict(content="a"*19))
+            path="docs/"+d["id"]
+            self.call("POST",path+"/snapshot",{})
+            self.call("PUT",path,dict(content="b"+"a"*18))
+            return self.call("PUT",path,dict(content="b"*n+"a"*(19-n)))["snapshot_id"] is not None
+        self.change(rules=dict(drift_chars=12))
+        self.assertFalse(drift(9))
+        self.assertTrue(drift(10))
+        self.change(rules=dict(drift_percent=100))
+        self.assertFalse(drift(11))
+        self.assertTrue(drift(12))
+        note=self.call("POST","notes",dict(content="ABCDEFGHuniqueX12345"))
+        path="docs/"+note["id"]
+        self.call("POST",path+"/snapshot",dict(reason="manual reason"))
+        version=self.call("GET",path+"/versions")["versions"][0]
+        self.assertEqual((version["reason"],version["preview"]),("manu","ABCDEFGH"))
+        tree=self.call("GET","tree")["notes"]
+        self.assertEqual(next(x for x in tree if x["id"]==note["id"])["snippet"],"ABCDEF")
+        self.assertEqual(self.call("GET","search?q=unique")["results"][0]["snippet"],"…GHunique")
+        self.call("PUT",path,dict(content="ABCDEFGHuniqueX123456"))
+        sh=self.call("POST","shares",dict(doc_ids=[note["id"]]))
+        a=Client(self.owner.base,self.call("POST","agent/connect",dict(code=sh["code"],agent_name="a"))["token"])
+        self.call("POST","agent/"+path+"/snapshot",dict(reason="backup"),who=a)
+        self.assertEqual(len(self.call("GET",path+"/versions")["versions"][0]["reason"]),5)
+        _,other=self.agent("second")
+        n=self.call("POST","agent/notebook",dict(content="01234567"),who=a)
+        self.call("POST","agent/notebook/"+n["id"]+"/send",dict(to=[other["id"]]),who=a)
+        self.assertEqual(self.call("GET","approvals")["items"][0]["snippet"],"012")
+
+    def test_repeat_and_source_fields(self):
+        self.change(rules=dict(repeat_interval=140,source_name_chars=5,review_chars=8,external_id_chars=9))
+        item = dict(title="date",due_date="2031-03-01",source="voice",review_note="12345678",
+                    external_ids={"demo":"123456789"},repeat=dict(freq="daily",interval=140))
+        self.call("POST","todos",item)
+        for field, value in (("source","voices"),("review_note","123456789"),("external_ids",{"demo":"1234567890"}),
+                             ("repeat",dict(freq="daily",interval=141))):
+            self.call("POST","todos",{**item,field:value},400)
+        self.change(rules=dict(repeat_interval=3,source_chars=4))
+        self.assertEqual(self.call("GET","todos")["items"][0]["repeat"]["interval"],140)
+        self.call("POST","todos",dict(title="2031-03-01 meeting",parse_date=True),400)
+        from app import todo_text,config,policy
+        from unittest.mock import patch
+        from dataclasses import replace
+        from datetime import date
+        for days,year in [(2,2032),(7,2031)]:
+            with patch.object(config,"_current",replace(config.DEFAULT_SITE,rules=policy.apply(policy.DEFAULTS,{"date_lookback":days}))):
+                self.assertEqual(todo_text.parse_date_text("3月1日 开会",date(2031,3,6))["due_date"],str(year)+"-03-01")
+
+    def test_retention_and_gc_after_restart(self):
+        self.change(rules=dict(trash_days=4,history_days=3,orphan_days=5,backup_keep=2),image_gc=False)
+        db=self.sql()
+        past=lambda days:time.time()-days*86400
+        keys=[]
+        for i in range(2):
+            doc=self.call("POST","notes",dict(title="n"+str(i)))
+            self.call("POST","notes/trash",dict(ids=[doc["id"]]))
+            db.execute("UPDATE docs SET deleted_at=? WHERE id=?",(past(5-2*i),doc["id"]))
+            todo=self.call("POST","todos",dict(title="t"+str(i)))
+            db.execute("UPDATE todo_history SET at=? WHERE todo_id=?",(past(4-2*i),todo["id"]))
+            up=ticket(self.owner)
+            self.assertEqual(put(up),200)
+            db.execute("UPDATE images SET created_at=? WHERE key=?",(past(6-2*i),up["key"]))
+            keys.append(self.root/"images"/up["key"])
+        folder=self.root/"backups"
+        for day in ["20200101","20200102"]:
+            (folder/("notebook-"+day+".db")).touch()
+        db.execute("DELETE FROM meta WHERE k='last_backup_day'")
+        self.service.close()
+        with server(self.root) as (me,_):
+            self.owner=me
+            self.assertEqual([x["title"] for x in self.call("GET","trash")["notes"]],["n1"])
+            self.assertEqual(len(self.call("GET","todos/history")["items"]),1)
+            self.assertEqual(len(list(folder.glob("*.db"))),2)
+            self.assertTrue(all(p.exists() for p in keys))
+            self.change(image_gc=True)
+            db.execute("DELETE FROM meta WHERE k='last_backup_day'")
+        with server(self.root):
+            self.assertFalse(keys[0].exists())
+            self.assertTrue(keys[1].exists())
 
 
 if __name__ == "__main__":

@@ -174,7 +174,7 @@ def r_agent_append(req, body, doc_id):
 def r_agent_snapshot(req, body, doc_id):
     with state.STORE.tx() as db:
         r = agent_doc(db, req.agent, doc_id)
-        return {"snapshot_id": snapshot(db, r, ("%s：%s" % (req.agent["name"], str(body.get("reason") or "手动备份")))[:80])}
+        return {"snapshot_id": snapshot(db, r, ("%s：%s" % (req.agent["name"], str(body.get("reason") or "手动备份")))[:site().rules.agent_reason_chars])}
 
 
 @route("GET", "/api/agent/docs/(?P<doc_id>[A-Za-z0-9_-]+)/versions", auth="agent")
