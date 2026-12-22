@@ -14,7 +14,7 @@ from .web import route
 from .todos import opt_str
 from .mail import (
     add_grant, agent_by_id, agent_public, approval_decide, approver_id, clean_channel,
-    create_agent_note, decide, do_send, grant_public, grant_requests, inbox_item,
+    check_agent_capacity, create_agent_note, decide, do_send, grant_public, grant_requests, inbox_item,
     inbox_mark, inbox_open, inbox_rows, live_send_sql, mail_folder, matching_grant,
     note_full, note_meta, note_owner, open_everyone, own_note, own_send,
     party, pending_public, pending_rows, readable_note, reevaluate_pending, reply_targets,
@@ -93,6 +93,7 @@ def r_nb_delete(req, body, nid):
 def r_nb_restore(req, body, nid):
     with state.STORE.tx() as db:
         own_note(db, req.agent["agent_id"], nid, deleted=True)
+        check_agent_capacity(db, req.agent["agent_id"])
         db.execute("UPDATE docs SET deleted_at=NULL WHERE id=?", (nid,))
         return note_meta(db, doc_row(db, nid), with_visibility=True)
 

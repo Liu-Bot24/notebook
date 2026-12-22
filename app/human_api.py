@@ -16,7 +16,7 @@ from .shares import LOGIN_LIMIT, format_code
 from .guide import share_text
 from .web import route
 from .todos import has_todo_scope
-from .mail import agent_by_id, grant_requests, inbox_rows, party, pending_rows
+from .mail import check_agent_capacity, agent_by_id, grant_requests, inbox_rows, party, pending_rows
 
 
 # ---------------------------------------------------------------- human API
@@ -212,10 +212,12 @@ def r_trash_restore(req, body):
     ids = id_list(body)
     with state.STORE.tx() as db:
         for did in ids:
-            r = db.execute("SELECT kind, folder_id FROM docs WHERE id=? AND kind IN ('note', 'agent')", (did,)).fetchone()
+            r = db.execute("SELECT kind, folder_id, owner_agent, deleted_at FROM docs WHERE id=? AND kind IN ('note', 'agent')", (did,)).fetchone()
             if not r:
                 continue
             if r["kind"] == "agent":
+                if r["deleted_at"] is not None:
+                    check_agent_capacity(db, r["owner_agent"])
                 db.execute("UPDATE docs SET deleted_at=NULL WHERE id=?", (did,))
                 continue
             fid = r["folder_id"]

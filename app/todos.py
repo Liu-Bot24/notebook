@@ -31,13 +31,13 @@ def todo_actor(req, db):
     return HUMAN, HUMAN_NAME
 
 
-def clean_todo_text(t):
+def clean_todo_text(t, previous=""):
     if not isinstance(t, str):
         raise ApiError(400, "title 必须是字符串")
     t = re.sub(r"\s+", " ", t).strip()
     if not t:
         raise ApiError(400, "待办内容不能为空")
-    if len(t) > site().rules.todo_chars:
+    if len(t) > max(site().rules.todo_chars, len(previous)):
         raise ApiError(400, "待办内容过长（最多 %d 字）" % site().rules.todo_chars)
     return t
 
@@ -176,13 +176,16 @@ def todo_insert(db, values, actor, group, position, action="create"):
 
 # -- request fields
 
-def todo_fields(body):
+def todo_fields(body, previous=None):
     """Writable fields present in a request body → {column: value}; each field validated on its own."""
+    def limit(key, configured):
+        return max(configured, len(previous[key] or "")) if previous else configured
+
     f = {}
     if "title" in body or "text" in body:
-        f["text"] = clean_todo_text(body["title"] if "title" in body else body["text"])
+        f["text"] = clean_todo_text(body["title"] if "title" in body else body["text"], previous["text"] if previous else "")
     if "notes" in body:
-        f["notes"] = opt_str(body["notes"], "notes", site().rules.notes_chars) or ""
+        f["notes"] = opt_str(body["notes"], "notes", limit("notes", site().rules.notes_chars)) or ""
     if "due" in body:
         v = body["due"]
         if v in (None, ""):
@@ -204,14 +207,14 @@ def todo_fields(body):
     if "alert_minutes" in body:
         v = body["alert_minutes"]
         if v is not None:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= site().rules.max_alert:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= max(site().rules.max_alert, (previous["alert_minutes"] or 0) if previous else 0):
                 raise ApiError(400, "alert_minutes 必须是 0 到 %d 的整数，或 null 表示不提醒" % site().rules.max_alert)
             v = int(v)
         f["alert_minutes"] = v
     if "source" in body:
         f["source"] = opt_str(body["source"], "source", 40, oneline=True)
     if "source_text" in body:
-        f["source_text"] = opt_str(body["source_text"], "source_text", site().rules.source_chars)
+        f["source_text"] = opt_str(body["source_text"], "source_text", limit("source_text", site().rules.source_chars))
     if "needs_review" in body:
         f["needs_review"] = 1 if body["needs_review"] else 0
     if "review_note" in body:
@@ -284,7 +287,8 @@ def todo_create_values(item, is_agent):
     if body.get("parse_date") and not any(k in body for k in ("due", "due_date", "due_time")):
         p = parse_date_text(f["text"], site_now().date())
         if p.get("due_date"):
-            f.setdefault("source_text", f["text"])
+            if "source_text" not in f:
+                f["source_text"] = opt_str(f["text"], "source_text", site().rules.source_chars)
             f.update(text=p["title"], due_date=p["due_date"], due_time=p["due_time"])
             if p.get("review_note"):
                 f.update(needs_review=1, review_note=p["review_note"])
@@ -297,7 +301,7 @@ def todo_create_values(item, is_agent):
 
 def todo_update(db, actor, r, body, group):
     check_version(r, body)
-    new = todo_resolve(todo_snap(r), todo_fields(body))
+    new = todo_resolve(todo_snap(r), todo_fields(body, r))
     t = now()
     completed = None
     action = "update"

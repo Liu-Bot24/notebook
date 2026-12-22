@@ -268,11 +268,15 @@ def own_note(db, agent_id, nid, deleted=False):
     return r
 
 
-def create_agent_note(db, agent_id, editor, editor_name, title, content, reply_to=None, thread_id=None, copied_from=None):
+def check_agent_capacity(db, agent_id):
     n = db.execute("SELECT COUNT(*) AS n FROM docs WHERE kind='agent' AND owner_agent=? AND deleted_at IS NULL",
                    (agent_id,)).fetchone()["n"]
     if n >= site().rules.agent_notes:
         raise ApiError(429, "记事本已有 %d 篇笔记，达到上限" % site().rules.agent_notes)
+
+
+def create_agent_note(db, agent_id, editor, editor_name, title, content, reply_to=None, thread_id=None, copied_from=None):
+    check_agent_capacity(db, agent_id)
     low = db.execute("SELECT MIN(position) AS p FROM docs WHERE kind='agent' AND owner_agent=?", (agent_id,)).fetchone()["p"]
     nid, t = new_id(), now()
     db.execute("INSERT INTO docs(id, kind, title, content, rev, position, created_at, updated_at, editor, editor_name, "

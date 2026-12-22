@@ -71,24 +71,24 @@ def snapshot(c, r, reason):
     return cur.lastrowid
 
 
-def clean_title(t):
+def clean_title(t, previous=""):
     if t is None:
         return None
     if not isinstance(t, str):
         raise ApiError(400, "title 必须是字符串")
     t = t.replace("\r", "").replace("\n", " ")
-    if len(t) > site().rules.title_chars:
+    if len(t) > max(site().rules.title_chars, len(previous)):
         raise ApiError(400, "标题过长（最多 %d 字）" % site().rules.title_chars)
     return t
 
 
-def clean_content(t):
+def clean_content(t, previous=""):
     if t is None:
         return None
     if not isinstance(t, str):
         raise ApiError(400, "content 必须是字符串")
     t = t.replace("\r\n", "\n").replace("\r", "\n")
-    if len(t) > site().rules.content_chars:
+    if len(t) > max(site().rules.content_chars, len(previous)):
         raise ApiError(413, "内容过长（最多 %d 字符）" % site().rules.content_chars)
     return t
 
@@ -101,8 +101,9 @@ def write_doc(c, r, title, content, editor, editor_name, base_rev=None):
             raise ApiError(400, "base_rev 必须是整数")
         if base_rev != r["rev"]:
             raise ApiError(409, "内容已被其他人修改，请基于最新版本重试", {"doc": doc_public(r)})
-    title = clean_title(title)
-    content = clean_content(content)
+    # A lowered limit must not block edits to unrelated fields or shortening old notes.
+    title = clean_title(title, r["title"])
+    content = clean_content(content, r["content"])
     if title is None or r["kind"] == "pad":
         title = r["title"]
     if content is None:
