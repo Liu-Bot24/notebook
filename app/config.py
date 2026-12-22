@@ -59,7 +59,6 @@ MAX_BODY = number("NOTEBOOK_REQUEST_MIB", 8) * 1024 * 1024
 PAD_ID = "pad"
 TODO_SCOPE = "todos"  # pseudo doc id that grants a connection access to the to-do list
 HUMAN = "human"
-HUMAN_NAME = os.getenv("NOTEBOOK_OWNER_NAME", "我")
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 IMAGE_TYPES = {
     "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
@@ -104,6 +103,8 @@ SYSTEM_ACTOR = ("system", "日期整理")
 class Site:
     """One consistent view for a request, including settings changed through the UI."""
     title: str = os.getenv("NOTEBOOK_TITLE", "快捷记事本")
+    owner_name: str = os.getenv("NOTEBOOK_OWNER_NAME", "我")
+    mail_folder: str = os.getenv("NOTEBOOK_MAIL_FOLDER", "Agent 往来")
     timed_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_TIMED_ALERTS", "[5,15,30,60,120,1440]")))
     day_alerts: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DAY_ALERTS", "[1,2,7]")))
     delivery_days: tuple = policy.presets(json.loads(os.getenv("NOTEBOOK_DELIVERY_DAYS", "[1,7,30]")))

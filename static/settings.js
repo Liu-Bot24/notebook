@@ -298,9 +298,11 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   };
   const reminders = panel(heading('提醒时间'), preview, field('站点时区', tz), zones, field('全天事项提醒时间', time),
     preset('timed_alerts', '定时事项提前提醒（分钟）'), preset('day_alerts', '全天事项提前提醒（天）'),
-    note('变更时区会保留原日期和钟表时间，实际提醒时刻会随时区改变。日历订阅和 Agent 也会使用这里的设置。'));
+    note('超出最大提前时间的预设不会出现在选项里。变更时区会保留原日期和钟表时间，实际提醒时刻会随时区改变。日历订阅和 Agent 也会使用这里的设置。'));
 
   const title = entry(v.title, '站点名称');
+  const ownerName = entry(v.owner_name, '编辑者显示名');
+  const replyFolder = entry(v.mail_folder, '新建回复文件夹的默认名称');
   const url = entry(v.public_url, 'https://notes.example.org');
   const rows = h('div', { class: 'pref-rows' });
   function addLabel(k, title) {
@@ -314,7 +316,9 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     return key;
   }
   Object.entries(v.source_labels).forEach(([key, title]) => addLabel(key, title));
-  const general = panel(heading('站点与来源'), field('站点名称', title), field('公开访问地址', url,
+  const general = panel(heading('站点与来源'), field('站点名称', title),
+    group(field('主人显示名', ownerName), field('回复文件夹默认名', replyFolder, '只在新建时使用，已有文件夹保留原名。')),
+    field('公开访问地址', url,
     '用于 Agent 邀请和日历订阅。请先配置好新域名和 HTTPS，修改这里不会切换服务器域名。'),
     preset('delivery_days', '投递有效期选项（天）'),
     h('div', { class: 'pref-title pref-sub' }, h('strong', { text: '提醒来源名称' }),
@@ -415,6 +419,8 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     }
     record('image_gc', gc.checked);
     record('title', title.value.trim());
+    record('owner_name', ownerName.value.trim());
+    record('mail_folder', replyFolder.value.trim());
     record('public_url', url.value.trim());
     for (const [key, control] of ruleFields) {
       if (validate && !control.checkValidity()) {

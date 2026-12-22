@@ -5,7 +5,7 @@ import json
 import secrets
 
 from .config import site
-from .config import AUTH_FILE, CODE_ALPHABET, HUMAN, HUMAN_NAME, PAD_ID, TODO_ITEM, TODO_SCOPE
+from .config import AUTH_FILE, CODE_ALPHABET, HUMAN, PAD_ID, TODO_ITEM, TODO_SCOPE
 from .util import ApiError, id_list, load_json_file, log, new_id, now, sha256_hex, verify_password
 from .agents import ME
 from . import state
@@ -123,7 +123,7 @@ def r_get_doc(req, body, doc_id):
 def r_put_doc(req, body, doc_id):
     with state.STORE.tx() as db:
         r = doc_row(db, doc_id)
-        r, vid = write_doc(db, r, body.get("title"), body.get("content"), HUMAN, HUMAN_NAME, body.get("base_rev"))
+        r, vid = write_doc(db, r, body.get("title"), body.get("content"), HUMAN, site().owner_name, body.get("base_rev"))
         d = doc_public(r, full=False)
         d["snapshot_id"] = vid
         return d
@@ -154,13 +154,13 @@ def r_version(req, body, doc_id, vid):
 def r_restore(req, body, doc_id, vid):
     with state.STORE.tx() as db:
         r = doc_row(db, doc_id)
-        return doc_public(restore_version(db, r, int(vid), HUMAN, HUMAN_NAME))
+        return doc_public(restore_version(db, r, int(vid), HUMAN, site().owner_name))
 
 
 @route("POST", "/api/notes")
 def r_create_note(req, body):
     with state.STORE.tx() as db:
-        r = create_note(db, body.get("title", ""), body.get("content", ""), body.get("folder_id"), HUMAN, HUMAN_NAME)
+        r = create_note(db, body.get("title", ""), body.get("content", ""), body.get("folder_id"), HUMAN, site().owner_name)
         return doc_public(r)
 
 

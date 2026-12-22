@@ -2,7 +2,7 @@
 
 from .config import site
 from .util import ApiError, new_id, now
-from .agents import CHANNEL_RE, EVERYONE, INTAKE_LABEL, MAIL_FOLDER_NAME, ME
+from .agents import CHANNEL_RE, EVERYONE, INTAKE_LABEL, ME
 from .db import meta_get
 from . import state
 from .images import image_urls
@@ -21,7 +21,7 @@ def agent_by_id(db, aid, live=True):
 def party(db, pid):
     """Public description of an owner / sender / recipient."""
     if pid == ME:
-        return {"id": ME, "handle": ME, "name": "用户", "kind": "user"}
+        return {"id": ME, "handle": ME, "name": site().owner_name, "kind": "user"}
     if pid == EVERYONE:
         return {"id": EVERYONE, "handle": EVERYONE, "name": "所有 Agent", "kind": "everyone"}
     a = db.execute("SELECT * FROM agents WHERE id=?", (pid,)).fetchone()
@@ -294,7 +294,7 @@ def mail_folder(db):
     fid = new_id()
     r = db.execute("SELECT MAX(position) AS p FROM folders WHERE parent_id IS NULL").fetchone()
     db.execute("INSERT INTO folders(id, parent_id, name, position, created_at) VALUES(?,?,?,?,?)",
-               (fid, None, MAIL_FOLDER_NAME, (r["p"] if r["p"] is not None else 0) + 1, now()))
+               (fid, None, site().mail_folder, (r["p"] if r["p"] is not None else 0) + 1, now()))
     db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('mail_folder', ?)", (fid,))
     return fid
 

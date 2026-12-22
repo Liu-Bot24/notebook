@@ -4,7 +4,7 @@ import json
 import re
 import uuid
 
-from .config import site, EXT_KEY_RE, HUMAN, HUMAN_NAME, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP
+from .config import site, EXT_KEY_RE, HUMAN, PUBLIC_NAME, TODO_SCOPE, TODO_SNAP
 from .util import ApiError, new_id, now
 from .db import meta_get
 from .dates import (
@@ -28,7 +28,7 @@ def todo_actor(req, db):
         if not has_todo_scope(db, req.agent["id"]):
             raise ApiError(403, "提醒（待办清单）不在本次分享范围内")
         return req.agent["editor"], req.agent["name"]
-    return HUMAN, HUMAN_NAME
+    return HUMAN, site().owner_name
 
 
 def clean_todo_text(t, previous=""):

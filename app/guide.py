@@ -120,17 +120,17 @@ POST %(u)s/api/agent/connect
 | `due_date` | 日期 `YYYY-MM-DD`；`null` 表示没有日期 |
 | `due_time` | 时间 `HH:MM`（24 小时制）；`null` 且有日期 = 全天 |
 | `all_day`、`due_at` | 只读：是否全天；到期时刻（全天事项为当天 00:00） |
-| `alert_minutes` | 提前多少分钟提醒；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 %(allday)s 为基准（`1440` = 前一天同一时间）。新设日期时不传这个字段，默认 `0` |
+| `alert_minutes` | 提前多少分钟提醒，最大 %(max_alert)d 分钟；`0` = 到点提醒；`null` = 不提醒。全天事项以当天 %(allday)s 为基准（`1440` = 前一天同一时间）。新设日期时不传这个字段，默认 `0` |
 | `remind_at` | 只读：提醒时刻（由上面几项算出；不提醒为 `null`） |
-| `rrule` | 重复规则，RRULE 子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n[;BYDAY=MO,WE][;UNTIL=YYYYMMDD]`，BYDAY 只用于每周。也可以写成 `repeat: {"freq": "weekly", "interval": 2, "byday": ["MO"], "until": "2027-06-30"}`，或直接写 `"monthly"`。需要先有日期 |
+| `rrule` | 重复规则，间隔上限 %(repeat_interval)d，RRULE 子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY;INTERVAL=n[;BYDAY=MO,WE][;UNTIL=YYYYMMDD]`，BYDAY 只用于每周。也可以写成 `repeat: {"freq": "weekly", "interval": 2, "byday": ["MO"], "until": "2027-06-30"}`，或直接写 `"monthly"`。需要先有日期 |
 | `repeat`、`repeat_label` | 只读：解析后的规则，和中文描述（如「每2周的周一」） |
 | `overdue` | 只读：未完成且已过期 |
 | `done`、`archived`、`deleted` | 状态：待办 / 已完成 / 已归档（只有已完成可归档）/ 已删除（%(trash_days)d 天内可恢复） |
 | `series_id` | 重复事项完成一次时生成的「已完成记录」指向原事项的 id |
-| `source` | 来源，短字符串：`web`（网页）、`agent`（默认）、`voice`、`calendar` 等，由写入方填写 |
+| `source` | 来源，最多 %(source_name_chars)d 字：`web`（网页）、`agent`（默认）、`voice`、`calendar` 等，由写入方填写 |
 | `source_text` | 原话：语音识别文字或用户原始输入，记录事项是怎么来的。建立后不要改写 |
 | `needs_review`、`review_note` | 待确认：解析没把握时设为 `true` 并在 `review_note` 写明哪里不确定（如「“周五”是本周还是下周」）；网页会标出来请用户确认 |
-| `external_ids` | 外部系统的 id，如 `{"calendar": "..."}`。写入时按键合并，值为 `null` 删除该键 |
+| `external_ids` | 外部系统的 id，每项最多 %(external_id_chars)d 字，如 `{"calendar": "..."}`。写入时按键合并，值为 `null` 删除该键 |
 | `version` | 每次修改加 1，用于冲突检测 |
 | `seq` | 变更序号（见 3.4） |
 

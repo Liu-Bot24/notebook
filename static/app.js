@@ -1469,7 +1469,7 @@
     const sched = scheduleFields(t);
     const review = h('input', { type: 'checkbox' }); review.checked = !!t.needs_review;
     const src = [];
-    if (t.source && t.source !== 'web') src.push('来源：' + (App.sourceLabels.get(t.source) || t.source));
+    if (t.source && (t.source !== 'web' || App.sourceLabels.has('web'))) src.push('来源：' + (App.sourceLabels.get(t.source) || t.source));
     if (t.created_by) src.push('由 ' + t.created_by + ' 创建于 ' + fmtTime(t.created_at));
     const hist = h('div', { class: 'todo-hist', hidden: true });
     const body = h('div', { class: 'todo-form' },
@@ -1627,7 +1627,7 @@
   const RC_STATUS = { pending: '待批准', accepted: '已接收', declined: '已拒收' };
   const SEND_STATUS = { revoked: '已撤回', expired: '已过期', scheduled: '未开始', active: '' };
   const VIS = { private: '私有', shared: '已共享', public: '公开' };
-  const shortName = (p) => (!p ? '?' : p.kind === 'user' ? '你' : p.name);
+  const shortName = (p) => p?.name || '?';
   const partyName = (p) => (!p ? '?' : p.kind === 'agent' && p.handle ? p.name + ' @' + p.handle : shortName(p));
   const agentById = (id) => AG.list && AG.list.find((a) => a.id === id);
   function decidedLabel(by) {

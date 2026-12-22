@@ -1,7 +1,6 @@
 """Agent identities: handles and creation (needed by the schema migration)."""
 
 import re
-import os
 
 from .util import new_id, now
 
@@ -29,7 +28,6 @@ HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,23}$")
 CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 INTAKE_MODES = ("ask", "auto", "open")
 INTAKE_LABEL = {"ask": "每次询问", "auto": "自动", "open": "完全允许"}
-MAIL_FOLDER_NAME = os.getenv("NOTEBOOK_MAIL_FOLDER", "Agent 往来")
 NID = "(?P<nid>[0-9a-f]{16})"
 SID = "(?P<sid>[0-9a-f]{16})"
 AID = "(?P<aid>[0-9a-f]{16})"

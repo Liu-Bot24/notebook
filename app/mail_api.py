@@ -2,7 +2,7 @@
 
 import re
 
-from .config import site, HUMAN, HUMAN_NAME
+from .config import site, HUMAN
 from .util import ApiError, now
 from .agents import AID, EVERYONE, GID, HANDLE_RE, INTAKE_MODES, ME, NID, RESERVED_HANDLES, SID
 from .db import meta_get
@@ -465,7 +465,7 @@ def r_agent_notebook_create(req, body, aid):
     """The owner writes a new note straight into an agent's notebook."""
     with state.STORE.tx() as db:
         agent_by_id(db, aid)
-        r = create_agent_note(db, aid, HUMAN, HUMAN_NAME, body.get("title", ""), body.get("content", ""))
+        r = create_agent_note(db, aid, HUMAN, site().owner_name, body.get("title", ""), body.get("content", ""))
         return note_meta(db, r, with_visibility=True)
 
 
@@ -493,7 +493,7 @@ def r_note_copy(req, body, nid):
     """Copy any note (typically an agent's) into the user's notes."""
     with state.STORE.tx() as db:
         r, _, _ = readable_note(db, ME, nid)
-        c = create_note(db, r["title"], r["content"], body.get("folder_id"), HUMAN, HUMAN_NAME)
+        c = create_note(db, r["title"], r["content"], body.get("folder_id"), HUMAN, site().owner_name)
         db.execute("UPDATE docs SET copied_from=? WHERE id=?", (r["id"], c["id"]))
         return doc_public(doc_row(db, c["id"]), full=False)
 
@@ -512,7 +512,7 @@ def r_inbox_reply(req, body, sid):
         d = inbox_open(db, ME, sid)
         orig = db.execute("SELECT * FROM docs WHERE id=?", (d["note_id"],)).fetchone()
         title = body.get("title") or reply_title(d["title"])
-        r = create_note(db, title, body.get("content", ""), mail_folder(db), HUMAN, HUMAN_NAME)
+        r = create_note(db, title, body.get("content", ""), mail_folder(db), HUMAN, site().owner_name)
         db.execute("UPDATE docs SET reply_to=?, thread_id=? WHERE id=?",
                    (d["note_id"], thread_root(orig) if orig else d["note_id"], r["id"]))
         r = doc_row(db, r["id"])

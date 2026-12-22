@@ -26,7 +26,7 @@ _base = None
 _saved = {}
 _current = None
 _generation = ""
-FIELDS = {"timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
+FIELDS = {"owner_name", "mail_folder", "timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
           "timezone", "allday_time", "storage"}
 SENSITIVE = {"credentials", "rules", "delivery", "public_url", "image_base_url", "domains", "new_profile"}
 
@@ -65,7 +65,7 @@ def validate(fields):
                 v = policy.presets(v)
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from None
-        elif key == "title":
+        elif key in ("title", "owner_name", "mail_folder"):
             v = delivery.display_name(v)
         elif key == "rules":
             try:
@@ -84,8 +84,9 @@ def validate(fields):
             require(type(v) is bool, "自动清理必须是开关")
         elif key == "source_labels":
             require(isinstance(v, dict) and len(v) <= 50, "最多设置 50 个来源")
-            require(all(config.EXT_KEY_RE.fullmatch(k) and isinstance(s, str) and 1 <= len(s.strip()) <= 50
-                        and s.isprintable() for k, s in v.items()), "来源标识应为小写字母、数字或 ._-，名称为 1 到 50 个字符")
+            require(all(k and k.isprintable() and k == k.strip() and len(k) <= policy.RULES["source_name_chars"][2]
+                        and isinstance(s, str) and 1 <= len(s.strip()) <= 50 and s.isprintable()
+                        for k, s in v.items()), "请填写有效的来源标识和显示名称（名称为 1 到 50 个字符）")
             v = tuple((k, s.strip()) for k, s in v.items())
         elif key == "image_sources":
             require(isinstance(v, list) and len(v) <= 32, "最多添加 32 个 HTTPS 图片源")
@@ -314,6 +315,10 @@ def update(version, changes):
                 data.setdefault("domains", {})[name] = address(url, path=True, optional=True)
         try:
             candidate = build(data)
+            for field, factor in (("timed_alerts", 1), ("day_alerts", 1440)):
+                if changes.get(field):
+                    require(all(n * factor <= candidate.rules.max_alert for n in getattr(candidate, field)),
+                            "提前提醒预设超过最大提前时间，请调整预设或使用规则")
             if "aliases" in changes or "new_profile" in changes:
                 delivery.unique(candidate.storage.label(n) for n in candidate.storage.profiles)
             for name in list(data.get("delivery", {})):

@@ -187,6 +187,25 @@ class Effects(unittest.TestCase):
         self.call("POST","agent/notebook/"+n["id"]+"/send",dict(to=[other["id"]]),who=a)
         self.assertEqual(self.call("GET","approvals")["items"][0]["snippet"],"012")
 
+    def test_identity_overrides_and_presets(self):
+        custom_source="来自我的语音助手 " + "x"*42
+        self.change(owner_name="My Name", mail_folder="Replies", source_labels={custom_source:"个人助理"},
+                    rules=dict(source_name_chars=64, max_alert=3000))
+        agent,_=self.agent()
+        directory=self.call("GET","agent/directory",who=agent)["parties"]
+        self.assertEqual(next(x for x in directory if x["kind"]=="user")["name"],"My Name")
+        item=self.call("POST","todos",dict(title="test",source=custom_source))
+        self.assertEqual(item["editor_name"],"My Name")
+        self.assertEqual(self.call("GET","me")["source_labels"][item["source"]],"个人助理")
+        doc=self.call("POST","agent/notebook",dict(title="letter"),who=agent)
+        sent=self.call("POST","agent/notebook/"+doc["id"]+"/send",dict(to=["me"]),who=agent)
+        self.call("POST","inbox/"+sent["id"]+"/reply",dict(content="first"))
+        self.assertIn("Replies",[f["name"] for f in self.call("GET","tree")["folders"]])
+        s=self.call("GET","settings")
+        self.assertEqual(update(self.owner,s,{"day_alerts":[3]})[0],400)
+        self.assertEqual(update(self.owner,s,{"timed_alerts":[3001]})[0],400)
+        self.assertEqual(update(self.owner,s,{"day_alerts":[2],"timed_alerts":[3000]})[0],200)
+
     def test_repeat_and_source_fields(self):
         self.change(rules=dict(repeat_interval=140,source_name_chars=5,review_chars=8,external_id_chars=9))
         item = dict(title="date",due_date="2031-03-01",source="voice",review_note="12345678",
