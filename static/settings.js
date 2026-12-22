@@ -45,6 +45,49 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   }
   displayName.addEventListener('input', updateNames);
   const details = h('div');
+  const credentials = h('details', { class: 'pref-origin', hidden: true });
+  const renewal = new Map();
+  let renewalFor;
+  function authFields(addInput, profile = {}) {
+    return [
+      group(addInput('authorization_name', '上传与删除认证头', '请求头名称', profile.auth_header || 'Authorization'),
+        addInput('authorization', '上传与删除认证值', '选填', '', true)),
+      group(addInput('read_authorization_name', '下载认证头', '请求头名称', profile.read_header || 'Authorization'),
+        addInput('read_authorization', '下载认证值', '选填', '', true)),
+    ];
+  }
+  function keyFields(addInput, protocol) {
+    const fields = [addInput('access_key', '访问密钥', 'Access Key', '', true),
+      addInput('secret_key', '私密密钥', 'Secret Key', '', true)];
+    if (protocol === 's3') fields.push(addInput('session_token', '临时会话令牌（选填）', 'Session Token', '', true));
+    return fields;
+  }
+  function prepareRenewal(profile) {
+    if (renewalFor === profile?.name) return;
+    renewalFor = profile?.name;
+    renewal.clear();
+    credentials.open = false;
+    credentials.hidden = !profile?.managed;
+    credentials.replaceChildren();
+    if (!profile?.managed) return;
+    const inputField = (key, title, placeholder, value = '', secret = false) => {
+      const control = entry(value, placeholder, secret ? 'password' : 'text');
+      renewal.set(key, control);
+      return field(title, control);
+    };
+    credentials.append(h('summary', { text: '更新访问凭据' }),
+      note(profile.type === 'http' ? '认证值留空会保留原凭据，填写新值时同时确认请求头名称。' :
+        '请填写一对新密钥，旧值不会显示。临时令牌留空表示使用长期密钥。'),
+      ...(profile.type === 'http' ? authFields(inputField, profile) : keyFields(inputField, profile.type)));
+    if (profile.type === 'http') {
+      const clear = h('input', { type: 'checkbox' });
+      renewal.set('clear', clear);
+      credentials.append(h('label', { class: 'check-line' }, clear, '清除本配置的上传和下载认证'));
+      clear.onchange = () => {
+        for (const control of renewal.values()) if (control !== clear) control.disabled = clear.checked;
+      };
+    }
+  }
   const gc = h('input', { type: 'checkbox', role: 'switch', checked: v.image_gc, 'aria-label': '自动清理图片' });
   const adding = h('div', { class: 'pref-adding', hidden: true });
   const provider = choice([['', '请选择接入协议'], ...settings.protocols.map(p => [p.id, p.title])], '');
@@ -66,9 +109,10 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
     buildProvider();
     sync();
   }, 'icon-btn');
-  const existing = h('div', {}, group(field('新图片保存到', storage), naming), details);
+  const existing = h('div', {}, group(field('新图片保存到', storage), naming), details, credentials);
   function showProfile() {
     const p = profiles.find(row => row.name === storage.value);
+    prepareRenewal(p);
     details.replaceChildren();
     naming.hidden = !p;
     displayName.value = p ? label(p) : '';
@@ -121,8 +165,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
         input('download_base', '下载地址前缀', 'https://images.example.org/uploads'),
         input('delete_base', '删除地址前缀（选填）', '留空由图床管理删除'),
         field('读取方式', visibility),
-        input('authorization', '上传与删除认证头（选填）', 'Authorization 的完整值', '', true),
-        input('read_authorization', '下载认证头（选填）', 'Authorization 的完整值', '', true));
+        ...authFields(input));
     } else {
       const q = kind === 'qiniu';
       extra.append(group(input('bucket', '存储桶', 'Bucket'), input('region', '区域', 'Region', defaults.region)));
@@ -136,7 +179,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
           group(input('prefix', '对象前缀（选填）', 'notebook'), field('地址风格', style)),
           input('public_base', '公开 CDN 前缀（选填）', '仅用于允许公开访问的图片'));
       }
-      extra.append(input('access_key', '访问密钥', 'Access Key', '', true), input('secret_key', '私密密钥', 'Secret Key', '', true));
+      extra.append(...keyFields(input, kind));
     }
   }
   buildProvider();
@@ -339,7 +382,15 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
       const profile = { display_name: providerName.value.trim(), type: provider.value };
       for (const [key, input] of inputs) profile[key] = input.value.trim();
       changed.new_profile = profile;
-    } else record('storage', storage.value);
+    } else {
+      record('storage', storage.value);
+      const clear = renewal.get('clear')?.checked;
+      if (renewalFor && (clear || [...renewal.values()].some(ctrl => ctrl.type === 'password' && ctrl.value))) {
+        changed.credentials = { name: renewalFor };
+        if (clear) changed.credentials.clear = '1';
+        else for (const [key, ctrl] of renewal) if (key !== 'clear') changed.credentials[key] = ctrl.value.trim();
+      }
+    }
     for (const p of profiles) {
       if (label(p).trim() !== p.display_name) {
         if (!changed.aliases) changed.aliases = {};
@@ -413,7 +464,7 @@ window.openNotebookSettings = async function ({ h, api, toast, applied }) {
   }
   function sync() {
     const patch = changes(false);
-    verify.hidden = !['rules', 'new_profile', 'delivery', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
+    verify.hidden = !['credentials', 'rules', 'new_profile', 'delivery', 'domains', 'public_url', 'image_base_url'].some(key => key in patch);
     save.disabled = busy || !Object.keys(patch).length ||
       (!adding.hidden && provider.value === 's3' && !settings.s3_available);
     error.textContent = '';

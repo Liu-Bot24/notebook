@@ -120,7 +120,7 @@ class S3Storage:
             raise ValueError("S3 配置不完整")
         self.client = boto3.client("s3", endpoint_url=endpoint, region_name=cfg["region"],
                                    aws_access_key_id=cfg["access_key"], aws_secret_access_key=cfg["secret_key"],
-                                   aws_session_token=cfg.get("session_token"),
+                                   aws_session_token=cfg.get("session_token") or None,
                                    config=Config(signature_version="s3v4", connect_timeout=10,
                                                  s3={"addressing_style": cfg.get("addressing_style", "auto")}))
 

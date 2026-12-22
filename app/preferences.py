@@ -28,7 +28,7 @@ _current = None
 _generation = ""
 FIELDS = {"timed_alerts", "day_alerts", "delivery_days", "title", "rules", "public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
           "timezone", "allday_time", "storage"}
-SENSITIVE = {"rules", "delivery", "public_url", "image_base_url", "domains", "new_profile"}
+SENSITIVE = {"credentials", "rules", "delivery", "public_url", "image_base_url", "domains", "new_profile"}
 
 
 def require(ok, message):
@@ -100,6 +100,47 @@ def validate(fields):
     return replace(config.DEFAULT_SITE, **values)
 
 
+def apply_http_auth(cfg, form):
+    # Only the authentication field is customizable, never transport control headers.
+    for key, target in (("authorization", "headers"), ("read_authorization", "read_headers")):
+        field = form.pop(key + "_name", "Authorization") or "Authorization"
+        value = form.pop(key, "")
+        require(isinstance(field, str) and re.fullmatch("[A-Za-z0-9_-]+", field)
+                and field.lower() not in {"host","content-length","content-type","transfer-encoding","connection",
+                                          "expect","proxy-authorization","if-none-match","cookie","upgrade"},
+                "请填写有效的图床认证头名称")
+        require(isinstance(value, str) and value.isascii() and (not value or value.isprintable()), "认证头的值必须是可显示的 ASCII 字符")
+        cfg[target] = {field: value} if value else {}
+
+
+def change_credentials(data, payload):
+    require(isinstance(payload, dict), "凭据格式无效")
+    values = dict(payload)
+    name = values.pop("name", None)
+    require(isinstance(name, str) and name in data.get("profiles", {}), "仅支持更新网页添加的存储凭据")
+    cfg = data["profiles"][name]
+    require(all(isinstance(v, str) and len(v) <= 2048 and v.isprintable() for v in values.values()), "凭据格式无效")
+    if cfg["type"] == "http":
+        reset = values.pop("clear", False)
+        require(reset in ("1", False), "无效的清除标记")
+        updated = {}
+        apply_http_auth(updated, values)
+        require(not values, "不支持的图床认证字段")
+        require(reset or any(updated.values()), "请填写新凭据或明确选择清除认证")
+        for key, headers in updated.items():
+            if reset:
+                cfg[key] = {}
+            elif headers:
+                cfg[key] = headers
+    else:
+        allowed = {"access_key", "secret_key"}
+        if cfg["type"] == "s3":
+            allowed.add("session_token")
+            values.setdefault("session_token", "")
+        require(values.keys() <= allowed and values.get("access_key") and values.get("secret_key"), "请填写完整的新密钥")
+        cfg.update(values)
+
+
 def new_profile(data):
     require(isinstance(data, dict), "请填写存储配置")
     data = dict(data)
@@ -127,22 +168,19 @@ def new_profile(data):
                     "上传域名不在该直传协议的允许列表中")
             data["download_base"] = address(data.get("download_base", ""), path=True, optional=True)
         else:
-            require(data.keys() <= common | {"region", "endpoint", "prefix", "addressing_style", "public_base"}, "S3 配置字段无效")
+            require(data.keys() <= common | {"region", "endpoint", "prefix", "addressing_style", "public_base", "session_token"}, "S3 配置字段无效")
             require(importlib.util.find_spec("boto3") is not None, "服务器缺少 S3 组件 boto3")
             require(data.get("addressing_style", "auto") in ("auto", "virtual", "path"), "S3 路径风格无效")
             for k in ("endpoint", "public_base"):
                 data[k] = address(data.get(k, ""), path=True, optional=True)
     elif kind == "http":
         require(data.keys() <= {"type", "method", "upload_url", "download_base", "file_field", "url_field",
-                                "delete_base", "authorization", "read_authorization", "public"}, "图床配置字段无效")
+                                "delete_base", "authorization", "read_authorization", "public",
+                                "authorization_name", "read_authorization_name"}, "图床配置字段无效")
         require(data.get("method") in ("POST", "PUT"), "请指定上传方法")
         for k in ("upload_url", "download_base", "delete_base"):
             data[k] = address(data.get(k, ""), path=True, optional=k == "delete_base")
-        for k, target in (("authorization", "headers"), ("read_authorization", "read_headers")):
-            value = data.pop(k, "")
-            require(value.isascii(), "认证头只支持 ASCII 字符")
-            if value:
-                data[target] = {"Authorization": value}
+        apply_http_auth(data, data)
         if data["method"] == "POST":
             require(re.fullmatch(r"[\w.-]+", data.get("url_field", ""), re.ASCII), "请填写返回地址的 JSON 字段")
         data["public"] = data.get("public") == "1"
@@ -181,6 +219,7 @@ def describe(name, backend):
                     prefix=backend.prefix, domain=backend.cdn or "")
     elif isinstance(backend, HttpStorage):
         info.update(type="http", method=backend.method, upload_url=origin(backend.upload, allow_path=True),
+                    auth_header=next(iter(backend.headers), ""), read_header=next(iter(backend.read_headers), ""),
                     download_base=origin(backend.download, allow_path=True), public=backend.public)
     else:
         info.update(type="local")
@@ -240,6 +279,8 @@ def update(version, changes):
                 fields.pop(k, None)
             else:
                 fields[k] = changes[k]
+        if "credentials" in changes:
+            change_credentials(data, changes["credentials"])
         if "new_profile" in changes:
             name, label, cfg = new_profile(changes["new_profile"])
             require(name not in _current.storage.profiles, "此配置名已存在，请换一个名称")
