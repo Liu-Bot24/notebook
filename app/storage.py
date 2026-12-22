@@ -8,7 +8,8 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import DATA_DIR, IMAGE_BASE_URL, IMAGE_KEY_RE, IMAGE_SOURCES, QINIU_FILE
+from . import delivery
+from .config import DATA_DIR, LEGACY_STORAGE, STORAGE_LABELS, DELIVERY_ROUTES, IMAGE_BASE_URL, IMAGE_KEY_RE, IMAGE_SOURCES, QINIU_FILE
 from .external import HttpStorage, S3Storage, read_limited
 from .qiniu import Qiniu, load_qiniu
 from .settings import origin
@@ -57,6 +58,8 @@ class LocalStorage:
 
 class Storage:
     def __init__(self):
+        self.labels = {"local": "本地存储", **STORAGE_LABELS}
+        self.legacy = LEGACY_STORAGE
         self.profiles = {"local": LocalStorage(os.getenv("NOTEBOOK_IMAGE_DIR") or Path(DATA_DIR) / "images")}
         # Before profiles, every upload was a Qiniu object. Keep those installations working.
         legacy = os.getenv("NOTEBOOK_QINIU_JSON") or os.path.isfile(QINIU_FILE)
@@ -72,10 +75,16 @@ class Storage:
                 if not factory:
                     raise ValueError("不支持的图片存储类型")
                 self.profiles[name] = factory(cfg)
+                if cfg.get("display_name"):
+                    self.labels[name] = delivery.display_name(cfg["display_name"])
+        self.delivery = delivery.validate_routes(DELIVERY_ROUTES, self.profiles)
         self.signing_key = secrets.token_bytes(32)
         self._configure(IMAGE_SOURCES, IMAGE_BASE_URL)
 
-    def configured(self, values, active, profiles, domains):
+    def label(self, name):
+        return self.labels.get(name) or (getattr(self.profiles[name], "bucket", None) if name == self.legacy else None) or name
+
+    def configured(self, values, active, profiles, domains, aliases, routes):
         result = copy.copy(self)
         result.profiles = self.profiles.copy()
         result.active = active
@@ -92,6 +101,8 @@ class Storage:
             else:
                 raise ValueError("该存储不支持独立 CDN 地址")
             result.profiles[name] = backend
+        result.labels = {**self.labels, **aliases}
+        result.delivery = delivery.validate_routes({**self.delivery, **routes}, result.profiles)
         result._configure(values.image_sources, values.image_base_url)
         return result
 
@@ -101,6 +112,10 @@ class Storage:
             raise ValueError("找不到指定的图片存储配置，请核对 NOTEBOOK_IMAGE_STORAGE 和存储文件")
         self.upload_origin = origin(self.writer.upload_url, allow_path=True) if isinstance(self.writer, Qiniu) else ""
         sources = set(image_sources)
+        for name in self.delivery:
+            route = delivery.active(self.delivery, name)
+            if route:
+                sources.add(origin(route["base"], allow_path=True))
         if image_base_url:
             sources.add(image_base_url)
         # Determine the actual download origins for CSP without fetching any images.
@@ -120,7 +135,11 @@ class Storage:
             columns = {row[1] for row in db.execute("PRAGMA table_info(images)")}
             if not columns:
                 return
-            column = "storage" if "storage" in columns else "'qiniu'"
+            column = "storage" if "storage" in columns else None
+            if column is None:
+                if db.execute("SELECT 1 FROM images LIMIT 1").fetchone():
+                    self.get(self.legacy)
+                return
             for name, in db.execute("SELECT DISTINCT " + column + " FROM images"):
                 self.get(name)
 

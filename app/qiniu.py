@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import IMAGE_URL_TTL, MAX_IMAGE_BYTES, QINIU_FILE
+from .config import IMAGE_URL_TTL, MAX_IMAGE_BYTES, QINIU_FILE, QINIU_REGION, QINIU_UPLOAD
 from .external import base_url, read_limited
 from .util import b64u, load_json_file, now
 
@@ -25,8 +25,8 @@ class Qiniu:
         self.ak = cfg["access_key"]
         self.sk = cfg["secret_key"].encode("utf-8")
         self.bucket = cfg["bucket"]
-        self.upload_url = base_url(cfg.get("upload_url", "https://upload-z0.qiniup.com"))
-        self.region = cfg.get("s3_region", "cn-east-1")
+        self.upload_url = base_url(cfg.get("upload_url", QINIU_UPLOAD))
+        self.region = cfg.get("s3_region", QINIU_REGION)
         self.s3_host = cfg.get("s3_host", "%s.s3.%s.qiniucs.com" % (self.bucket, self.region))
         self.download_base = base_url(cfg["download_base"]) if cfg.get("download_base") else ""
         self.rs_host = cfg.get("rs_host", "rs.qiniuapi.com")

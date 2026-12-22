@@ -7,7 +7,7 @@ from .config import site
 from .config import HUMAN, IMAGE_KEY_RE, IMAGE_TYPES, IMAGE_URL_TTL, MAX_IMAGE_BYTES
 from .qiniu import Qiniu
 from .util import ApiError, site_time, log, now
-from . import state
+from . import delivery, state
 from .web import route
 
 KEY = r"(?P<key>n/[0-9]{4}/[0-9]{2}/[0-9a-f]{32}\.[a-z0-9]{2,5})"
@@ -120,15 +120,25 @@ def r_put(req, body, key):
 
 def resolve(db, key):
     row = db.execute("SELECT storage,locator FROM images WHERE key=?", (key,)).fetchone()
-    if row:
-        return site().storage.profiles.get(row["storage"]), row["locator"]
-    # Legacy imports can reference an existing Qiniu key without an images row.
-    return site().storage.profiles.get("qiniu"), ""
+    storage = site().storage
+    name = row["storage"] if row else storage.legacy
+    return storage.profiles.get(name), (row["locator"] if row else ""), delivery.active(storage.delivery, name)
 
 
-def signed_url(key):
+def signed_url(key, base=None):
     expires = str(int(now()) + IMAGE_URL_TTL)
-    return "%s/api/images/file/%s?t=%s.%s" % (site().image_base_url or site().public_url, key, expires, sign("get", key, expires))
+    return "%s/api/images/file/%s?t=%s.%s" % (base or site().image_base_url or site().public_url, key, expires, sign("get", key, expires))
+
+
+def link(store, key, locator, route, *, agent=False):
+    if route:
+        if route["mode"] == "proxy":
+            return signed_url(key, route["base"])
+        return delivery.public_url(route, store, key, locator)
+    direct = store.download_url(key, locator)
+    if not direct and (agent or site().image_base_url):
+        return signed_url(key)
+    return direct
 
 
 def image_urls(keys):
@@ -137,21 +147,20 @@ def image_urls(keys):
         for key in sorted(keys):
             if not IMAGE_KEY_RE.fullmatch(key):
                 continue
-            store, locator = resolve(state.STORE.conn, key)
+            store, locator, route = resolve(state.STORE.conn, key)
             if store:
-                urls[key] = store.download_url(key, locator) or signed_url(key)
+                urls[key] = link(store, key, locator, route, agent=True)
     return urls
 
 
 def serve(req, key, via_cdn=False):
     with state.STORE.tx() as db:
-        store, locator = resolve(db, key)
+        store, locator, route = resolve(db, key)
     if not store:
         raise ApiError(404, "找不到图片存储")
     headers = [("Cache-Control", "private, no-store"), ("Content-Security-Policy", "default-src 'none'; sandbox")]
-    url = store.download_url(key, locator)
-    if not url and via_cdn and site().image_base_url:
-        url = signed_url(key)
+    # Signed origin requests terminate here. Never redirect back to a CDN.
+    url = link(store, key, locator, route) if via_cdn else None
     if url:
         req.send_bytes(302, b"", "text/plain", [("Location", url)] + headers + list(req.extra_headers))
         return

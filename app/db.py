@@ -4,7 +4,7 @@ import contextlib
 import sqlite3
 import threading
 
-from .config import PAD_ID
+from .config import LEGACY_STORAGE, PAD_ID
 from .util import now
 from .agents import create_agent
 
@@ -101,7 +101,7 @@ class Store:
             # Older records used Qiniu exclusively, including uploads from old clients.
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(images)")}
             if "storage" not in cols:
-                self.conn.execute("ALTER TABLE images ADD COLUMN storage TEXT NOT NULL DEFAULT 'qiniu'")
+                self.conn.execute(f"ALTER TABLE images ADD COLUMN storage TEXT NOT NULL DEFAULT '{LEGACY_STORAGE}'")
             if "locator" not in cols:
                 self.conn.execute("ALTER TABLE images ADD COLUMN locator TEXT NOT NULL DEFAULT ''")
             self.migrate_todos()

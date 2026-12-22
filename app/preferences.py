@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config
+from . import config, delivery
 from .external import HttpStorage, S3Storage
 from .qiniu import Qiniu
 from .settings import origin
@@ -27,7 +27,7 @@ _current = None
 _generation = ""
 FIELDS = {"public_url", "image_base_url", "image_sources", "image_gc", "source_labels",
           "timezone", "allday_time", "storage"}
-SENSITIVE = {"public_url", "image_base_url", "domains", "new_profile"}
+SENSITIVE = {"delivery", "public_url", "image_base_url", "domains", "new_profile"}
 
 
 def require(ok, message):
@@ -86,9 +86,11 @@ def validate(fields):
 def new_profile(data):
     require(isinstance(data, dict), "请填写存储配置")
     data = dict(data)
+    # Existing API clients may supply an explicit identifier. The UI only needs a label.
     name = data.pop("name", "")
-    require(isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_-]{0,39}", name)
-            and name not in ("local", "qiniu", "disabled"), "配置名须以小写字母开头，最多 40 位，请勿使用内置名称")
+    label = delivery.display_name(data.pop("display_name", name))
+    if not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,39}", name) or name in ("local", "qiniu", "disabled"):
+        name = "store-" + secrets.token_hex(10)
     require(all(isinstance(v, str) and len(v) <= 2048 and v.isprintable() for v in data.values()),
             "存储字段过长或包含不可用的字符")
     kind = data.get("type")
@@ -102,7 +104,10 @@ def new_profile(data):
             require(data.keys() <= common | {"region", "upload_url", "download_base"}, "七牛配置字段无效")
             data["s3_region"] = data.pop("region")
             data["upload_url"] = address(data.get("upload_url"))
-            require(urlsplit(data["upload_url"]).hostname.endswith((".qiniup.com", ".qiniu.com")), "请填写七牛官方上传地址")
+            host = urlsplit(data["upload_url"]).hostname
+            require(any(host.endswith(s) if s.startswith(".") else host == s
+                        for s in (x.strip().lower() for x in config.QINIU_UPLOAD_HOSTS) if s),
+                    "上传域名不在该直传协议的允许列表中")
             data["download_base"] = address(data.get("download_base", ""), path=True, optional=True)
         else:
             require(data.keys() <= common | {"region", "endpoint", "prefix", "addressing_style", "public_base"}, "S3 配置字段无效")
@@ -126,13 +131,14 @@ def new_profile(data):
         data["public"] = data.get("public") == "1"
     else:
         raise ApiError(400, "请选择有效的外部存储类型")
-    return name, data
+    return name, label, data
 
 
 def build(data):
     fields = data.get("fields", {})
     values = validate(fields)
-    storage = _base.configured(values, fields.get("storage", _base.active), data.get("profiles", {}), data.get("domains", {}))
+    storage = _base.configured(values, fields.get("storage", _base.active), data.get("profiles", {}),
+                               data.get("domains", {}), data.get("aliases", {}), data.get("delivery", {}))
     require(len(storage.image_origins) < 4096, "图片域名列表过长")
     return replace(values, storage=storage)
 
@@ -149,7 +155,7 @@ def initialize():
 
 
 def describe(name, backend):
-    info = {"name": name, "managed": name in _saved.get("profiles", {})}
+    info = {"name": name, "display_name": _current.storage.label(name), "managed": name in _saved.get("profiles", {})}
     if isinstance(backend, Qiniu):
         info.update(type="qiniu", region=backend.region, bucket=backend.bucket,
                     upload_url=backend.upload_url, domain=backend.download_base)
@@ -170,6 +176,12 @@ def public():
         values = {k: getattr(s, k) for k in FIELDS - {"storage", "source_labels"}}
         values.update(storage=s.storage.active, source_labels=dict(s.source_labels))
         return {"version": _generation, "values": values,
+                "protocols": [
+                    {"id": "s3", "title": "S3 兼容接口", "region": config.S3_REGION},
+                    {"id": "http", "title": "HTTP 图床 / 对象接口"},
+                    {"id": "qiniu", "title": "七牛 Kodo 直传", "region": config.QINIU_REGION,
+                     "upload_url": config.QINIU_UPLOAD}],
+                "delivery": copy.deepcopy(s.storage.delivery),
                 "profiles": [describe(k, b) for k, b in s.storage.profiles.items()],
                 "s3_available": importlib.util.find_spec("boto3") is not None}
 
@@ -197,7 +209,7 @@ def update(version, changes):
     with LOCK:
         if version != _generation:
             raise ApiError(409, "设置已在其他页面更新，请重新打开设置")
-        require(isinstance(changes, dict) and changes.keys() <= FIELDS | SENSITIVE, "不支持的设置项")
+        require(isinstance(changes, dict) and changes.keys() <= FIELDS | SENSITIVE | {"aliases"}, "不支持的设置项")
         data = copy.deepcopy(_saved)
         fields = data.setdefault("fields", {})
         for k in changes.keys() & FIELDS:
@@ -206,11 +218,31 @@ def update(version, changes):
             else:
                 fields[k] = changes[k]
         if "new_profile" in changes:
-            name, cfg = new_profile(changes["new_profile"])
+            name, label, cfg = new_profile(changes["new_profile"])
             require(name not in _current.storage.profiles, "此配置名已存在，请换一个名称")
             require(len(data.get("profiles", {})) < 24, "网页存储配置最多 24 个")
             data.setdefault("profiles", {})[name] = cfg
+            if name != label:
+                data.setdefault("aliases", {})[name] = label
             fields["storage"] = name
+        if "aliases" in changes:
+            aliases = changes["aliases"]
+            require(isinstance(aliases, dict) and aliases.keys() <= _current.storage.profiles.keys(), "存储不存在")
+            for name, value in aliases.items():
+                label = delivery.display_name(value)
+                default = _base.label(name) if name in _base.profiles else name
+                if label == default:
+                    data.get("aliases", {}).pop(name, None)
+                else:
+                    data.setdefault("aliases", {})[name] = label
+        if "delivery" in changes:
+            routes = changes["delivery"]
+            delivery.validate_routes(routes, _current.storage.profiles)
+            for name, cfg in routes.items():
+                if cfg == _base.delivery.get(name, {"selected": None, "routes": []}):
+                    data.get("delivery", {}).pop(name, None)
+                else:
+                    data.setdefault("delivery", {})[name] = cfg
         if "domains" in changes:
             require(isinstance(changes["domains"], dict), "CDN 配置无效")
             for name, url in changes["domains"].items():
@@ -218,6 +250,10 @@ def update(version, changes):
                 data.setdefault("domains", {})[name] = address(url, path=True, optional=True)
         try:
             candidate = build(data)
+            if "aliases" in changes or "new_profile" in changes:
+                delivery.unique(candidate.storage.label(n) for n in candidate.storage.profiles)
+            for name in list(data.get("delivery", {})):
+                data["delivery"][name] = candidate.storage.delivery.get(name, {"selected": None, "routes": []})
         except ApiError:
             raise
         except Exception:

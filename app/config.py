@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 import re
 
@@ -15,6 +16,15 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DATA_DIR = os.environ.get("NOTEBOOK_DATA_DIR", os.path.join(BASE_DIR, "data"))
 AUTH_FILE = os.environ.get("NOTEBOOK_AUTH_FILE", os.path.join(DATA_DIR, "auth.json"))
+STORAGE_LABELS = json.loads(os.getenv("NOTEBOOK_STORAGE_LABELS", "{}"))
+DELIVERY_ROUTES = json.loads(os.getenv("NOTEBOOK_CDN_ROUTES", "{}"))
+LEGACY_STORAGE = os.getenv("NOTEBOOK_LEGACY_IMAGE_STORAGE", "qiniu")
+if not re.fullmatch("[a-z][a-z0-9_-]{0,39}", LEGACY_STORAGE):
+    raise ValueError("旧图片来源标识无效")
+QINIU_UPLOAD = os.getenv("NOTEBOOK_QINIU_UPLOAD_URL", "https://upload-z0.qiniup.com")
+QINIU_REGION = os.getenv("NOTEBOOK_QINIU_REGION", "cn-east-1")
+QINIU_UPLOAD_HOSTS = os.getenv("NOTEBOOK_QINIU_UPLOAD_HOSTS", ".qiniup.com,.qiniu.com").split(",")
+S3_REGION = os.getenv("NOTEBOOK_S3_REGION", "us-east-1")
 QINIU_FILE = os.environ.get("NOTEBOOK_QINIU_FILE", os.path.join(DATA_DIR, "qiniu.json"))
 LISTEN_HOST = os.environ.get("NOTEBOOK_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("NOTEBOOK_PORT", "4327"))

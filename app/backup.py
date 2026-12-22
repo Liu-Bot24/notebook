@@ -18,7 +18,7 @@ import time
 import urllib.error
 
 from .config import site
-from .config import DATA_DIR
+from .config import DATA_DIR, LEGACY_STORAGE
 from .util import site_time
 from .preferences import initialize
 from .external import object_path
@@ -44,7 +44,7 @@ def _database_bytes(path):
                                                 "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
             rows = {t: mem.execute('SELECT COUNT(*) FROM "%s"' % t.replace('"', '""')).fetchone()[0] for t in tables}
             columns = {row[1] for row in mem.execute("PRAGMA table_info(images)")}
-            profile = "storage" if "storage" in columns else "'qiniu'"
+            profile = "storage" if "storage" in columns else f"'{LEGACY_STORAGE}'"
             locator = "locator" if "locator" in columns else "''"
             keys = list(mem.execute("SELECT key,%s,%s FROM images ORDER BY key" % (profile, locator))) if columns else []
             return mem.serialize(), rows, keys
