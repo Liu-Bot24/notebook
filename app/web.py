@@ -8,6 +8,8 @@ import json
 import mimetypes
 import os
 import re
+import socket
+import time
 import traceback
 import urllib.parse
 from http.cookies import SimpleCookie
@@ -71,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             body = gzip.compress(body, 6)
             headers += [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
         self.send_response(status)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -105,15 +109,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(status, body, "application/json; charset=utf-8", h, compress=True)
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length < 0 or (self.path.split("?", 1)[0] == "/api/settings" and length > 65536):
-            self.close_connection = True
+        lengths = self.headers.get_all("Content-Length", ["0"])
+        if (self.headers.get("Transfer-Encoding") or len(lengths) != 1 or
+                not re.fullmatch(r"[0-9]{1,12}", lengths[0])):
+            raise ApiError(400, "请求长度无效")
+        length = int(lengths[0])
+        if length > MAX_BODY or (self.path.split("?", 1)[0] == "/api/settings" and length > 65536):
             raise ApiError(413, "请求体过大")
-        if length > MAX_BODY:
-            raise ApiError(413, "请求体过大")
+        raw = self.rfile.read(length)
+        self.body_pending = False
         if length == 0:
             return {}
-        raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -122,6 +128,19 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "请求体必须是 JSON 对象")
         return data
 
+    def finish_rejection(self):
+        # Signal the completed error response before discarding in-flight bytes.
+        # Closing with unread data can reset the connection on Windows.
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(0.25)
+            until = time.monotonic() + 1
+            while time.monotonic() < until and self.rfile.read1(65536):
+                pass
+        except OSError:
+            pass
+
     def do_GET(self):
         self.dispatch()
 
@@ -129,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @snapshot()
     def dispatch(self):
+        self.body_pending = self.command in ("POST", "PUT", "PATCH", "DELETE")
         self.extra_headers = []
         self.session = None
         self.agent = None
@@ -156,7 +176,11 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as e:
             payload = {"error": e.message}
             payload.update(e.extra)
+            if self.body_pending:
+                self.close_connection = True
             self.send_json(e.status, payload)
+            if self.body_pending:
+                self.finish_rejection()
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:

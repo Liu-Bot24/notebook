@@ -6,6 +6,22 @@ import re
 from urllib.parse import urlsplit
 
 
+def flag(key, default):
+    value = os.getenv(key, str(int(bool(default)))).strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError("%s 必须是明确的开关值" % key)
+
+
+def number(key, default, minimum=1):
+    value = int(os.getenv(key, str(default)))
+    if value < minimum:
+        raise ValueError("%s 不能小于 %s" % (key, minimum))
+    return value
+
+
 def load_settings():
     path = os.getenv("NOTEBOOK_CONFIG_FILE")
     if not path:

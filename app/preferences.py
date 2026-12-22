@@ -1,6 +1,7 @@
 """Owner settings: deployment defaults plus atomic, private, per-site overrides."""
 import copy
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -42,9 +43,13 @@ def address(value, path=False, optional=False):
     try:
         host = origin(value, allow_path=path)
         parsed = urlsplit(host)
-        if not parsed.hostname or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname):
+        if not parsed.hostname:
             raise ValueError
-        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
+        if ":" in parsed.hostname:
+            ipaddress.IPv6Address(parsed.hostname)
+        elif not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname):
+            raise ValueError
+        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError
     except ValueError:
         raise ApiError(400, "地址须使用 HTTPS，且不能带账号、参数或片段。站点和图片源只填域名及端口。") from None

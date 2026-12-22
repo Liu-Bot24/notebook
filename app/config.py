@@ -10,7 +10,7 @@ import os
 import re
 
 from . import policy
-from .settings import labels, load_settings, origin
+from .settings import flag, labels, load_settings, number, origin
 
 load_settings()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,9 +27,14 @@ QINIU_REGION = os.getenv("NOTEBOOK_QINIU_REGION", "cn-east-1")
 QINIU_UPLOAD_HOSTS = os.getenv("NOTEBOOK_QINIU_UPLOAD_HOSTS", ".qiniup.com,.qiniu.com").split(",")
 S3_REGION = os.getenv("NOTEBOOK_S3_REGION", "us-east-1")
 QINIU_FILE = os.environ.get("NOTEBOOK_QINIU_FILE", os.path.join(DATA_DIR, "qiniu.json"))
-LISTEN_HOST = os.environ.get("NOTEBOOK_HOST", "127.0.0.1")
+LISTEN_HOST = os.getenv("NOTEBOOK_HOST", "127.0.0.1").strip()
+if not LISTEN_HOST or any(c.isspace() or c in "/?#@%[]" for c in LISTEN_HOST):
+    raise ValueError("NOTEBOOK_HOST 应为主机名或不带方括号的 IP 地址")
+if ":" in LISTEN_HOST:
+    ipaddress.IPv6Address(LISTEN_HOST)
 LISTEN_PORT = int(os.environ.get("NOTEBOOK_PORT", "4327"))
-PUBLIC_URL = os.environ.get("NOTEBOOK_PUBLIC_URL", "http://127.0.0.1:%d" % LISTEN_PORT).rstrip("/")
+LOCAL_ORIGIN = "http://%s:%d" % ("[::1]" if ":" in LISTEN_HOST else "127.0.0.1", LISTEN_PORT)
+PUBLIC_URL = os.environ.get("NOTEBOOK_PUBLIC_URL", LOCAL_ORIGIN).rstrip("/")
 origin(PUBLIC_URL)
 IMAGE_BASE_URL = os.getenv("NOTEBOOK_IMAGE_BASE_URL", "").rstrip("/")
 if IMAGE_BASE_URL:
@@ -37,10 +42,10 @@ if IMAGE_BASE_URL:
 IMAGE_SOURCES = [origin(x.strip()) for x in os.getenv("NOTEBOOK_IMAGE_SOURCES", "").split(",") if x.strip()]
 if any(not x.startswith("https://") for x in IMAGE_SOURCES):
     raise ValueError("外部图片源必须使用 HTTPS")
-IMAGE_GC = os.getenv("NOTEBOOK_IMAGE_GC", "1") == "1"
+IMAGE_GC = flag("NOTEBOOK_IMAGE_GC", True)
 if not 1 <= LISTEN_PORT <= 65535:
     raise ValueError("NOTEBOOK_PORT 必须在 1 到 65535 之间")
-COOKIE_SECURE = os.environ.get("NOTEBOOK_COOKIE_SECURE", "1" if PUBLIC_URL.lower().startswith("https://") else "0") == "1"
+COOKIE_SECURE = flag("NOTEBOOK_COOKIE_SECURE", PUBLIC_URL.lower().startswith("https://"))
 TRUSTED_PROXIES = tuple(ipaddress.ip_network(x.strip()) for x in os.getenv("NOTEBOOK_TRUSTED_PROXIES", "").split(",") if x.strip())
 CLIENT_IP_HEADER = os.getenv("NOTEBOOK_CLIENT_IP_HEADER", "X-Real-IP")
 if not all(re.fullmatch("[A-Za-z0-9-]+", h.strip()) for h in CLIENT_IP_HEADER.split(",")):
@@ -48,11 +53,9 @@ if not all(re.fullmatch("[A-Za-z0-9-]+", h.strip()) for h in CLIENT_IP_HEADER.sp
 SOURCE_LABELS = labels(os.getenv("NOTEBOOK_SOURCE_LABELS", "{}"))
 COOKIE_NAME = "__Host-nb_session" if COOKIE_SECURE else "nb_session"
 
-SESSION_RENEW_AFTER = int(os.getenv("NOTEBOOK_SESSION_RENEW_SECONDS", "86400"))
-MAINTENANCE_SECONDS = int(os.getenv("NOTEBOOK_MAINTENANCE_SECONDS", "3600"))
-if MAINTENANCE_SECONDS < 1:
-    raise ValueError("维护间隔必须是正数")
-MAX_BODY = int(os.getenv("NOTEBOOK_REQUEST_MIB", "8")) * 1024 * 1024
+SESSION_RENEW_AFTER = number("NOTEBOOK_SESSION_RENEW_SECONDS", 86400, 0)
+MAINTENANCE_SECONDS = number("NOTEBOOK_MAINTENANCE_SECONDS", 3600)
+MAX_BODY = number("NOTEBOOK_REQUEST_MIB", 8) * 1024 * 1024
 PAD_ID = "pad"
 TODO_SCOPE = "todos"  # pseudo doc id that grants a connection access to the to-do list
 HUMAN = "human"

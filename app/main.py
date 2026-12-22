@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import socket
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -79,6 +80,15 @@ def init_account():
     print("登录配置已创建")
 
 
+def health_url():
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(LISTEN_HOST, LISTEN_HOST)
+    return "http://%s:%d/healthz" % ("[" + host + "]" if ":" in host else host, LISTEN_PORT)
+
+
+class NotebookServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if ":" in LISTEN_HOST else socket.AF_INET
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "init":
         return init_account()
@@ -87,7 +97,7 @@ def main():
         auth = load_json_file(AUTH_FILE)
         if not auth.get("username") or not auth.get("password_hash", "").startswith("pbkdf2_sha256$"):
             sys.exit("登录配置无效")
-        print("http://%s:%d/healthz" % ("127.0.0.1" if LISTEN_HOST == "0.0.0.0" else LISTEN_HOST, LISTEN_PORT))
+        print(health_url())
         return
     if len(sys.argv) > 1 and sys.argv[1] == "make-auth":
         cfg = json.loads(sys.stdin.read())
@@ -112,7 +122,7 @@ def main():
     state.STATIC_VERSION = compute_static_version()
     with open(os.path.join(STATIC_DIR, "index.html"), "rb") as fh:
         state.INDEX_HTML = fh.read().replace(b"__V__", state.STATIC_VERSION.encode("ascii"))
-    server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    server = NotebookServer((LISTEN_HOST, LISTEN_PORT), Handler)
     threading.Thread(target=maintenance_loop, args=(state.STORE,), daemon=True).start()
     server.daemon_threads = True
     log.info("notebook listening on %s:%d (public %s, images %s)", LISTEN_HOST, LISTEN_PORT, site().public_url,

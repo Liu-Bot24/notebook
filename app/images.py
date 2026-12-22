@@ -102,6 +102,7 @@ def r_put(req, body, key):
                 raise ApiError(409, "图片已上传")
         req.connection.settimeout(60)
         data = req.rfile.read(size)
+        req.body_pending = False
         if len(data) != size or not matches(data, mime):
             raise ApiError(400, "图片内容与格式不符")
         try:
